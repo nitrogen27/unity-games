@@ -94,6 +94,7 @@ namespace WolfMini.EditorTools
             builder.Definition = definition;
             builder.MaterialLibrary = library;
             builder.BuildOnStart = true;
+            builder.CinematicAtrium = true;
         }
 
         private static void CreatePlayer(WolfSectorLevelDefinition definition)

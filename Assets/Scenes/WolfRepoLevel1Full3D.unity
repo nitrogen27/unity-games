@@ -619,6 +619,7 @@ MonoBehaviour:
   buildLights: 1
   maxRealtimeLights: 96
   buildReflectionProbes: 1
+  cinematicAtrium: 1
 --- !u!4 &2119313738
 Transform:
   m_ObjectHideFlags: 0

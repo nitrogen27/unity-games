@@ -28,6 +28,7 @@ namespace WolfMini.Level
         // Covers both storeys: lamps use target-look realtime light rigs.
         [SerializeField] private int maxRealtimeLights = 96;
         [SerializeField] private bool buildReflectionProbes = true;
+        [SerializeField] private bool cinematicAtrium;
 
         // Guard rails are human-scale furniture (like doors and actors), not
         // world-scaled architecture: ~1 m of guard height reads right against
@@ -43,6 +44,11 @@ namespace WolfMini.Level
         private const float RailingTopRailHeight = 0.07f;
         private const float RailingBarSize = 0.034f;
         private static readonly float[] RailingBarHeights = { 0.23f, 0.46f, 0.69f };
+
+        // Sloped stair balustrades measure their bars above the nosing line;
+        // the lowest bar clears the step corners (one riser ~0.29) so the
+        // rails read as the same family without clipping into the treads.
+        private static readonly float[] SlopedRailingBarHeights = { 0.34f, 0.56f, 0.78f };
 
         private const int LampLightingMask = ~0;
         private const float PrimaryShadowStrength = 0.64f;
@@ -87,6 +93,35 @@ namespace WolfMini.Level
         private const float CorridorDownlightSpacing = 3.2f * Cell;
         private const float CorridorMinimumLength = 9.0f * Cell;
         private const float CorridorMinimumAspect = 3.2f;
+
+        private FloorOpeningSpec hall;
+        private Material printMaterial;
+        private Material gallerySteel;
+
+        public bool CinematicAtrium
+        {
+            get => cinematicAtrium;
+            set => cinematicAtrium = value;
+        }
+
+        private void OnDestroy()
+        {
+            DestroySafely(printMaterial);
+            DestroySafely(gallerySteel);
+        }
+
+        private bool InHall(Vector3 point)
+        {
+            if (hall == null)
+            {
+                return false;
+            }
+
+            // Include the gallery alcoves and the recessed door jambs beyond the opening.
+            Rect bounds = hall.opening;
+            return point.x >= bounds.xMin - 4.1f * Cell && point.x <= bounds.xMax + 3.1f * Cell &&
+                   point.z >= bounds.yMin - 2.1f * Cell && point.z <= bounds.yMax + 2.6f * Cell;
+        }
 
         public WolfSectorLevelDefinition Definition
         {
@@ -139,6 +174,14 @@ namespace WolfMini.Level
                 return;
             }
 
+            // The Full3D scene opts in for its main hall. Other openings keep the standard rig.
+            hall = cinematicAtrium && buildLights
+                ? definition.floorOpenings?.Find(o => o != null && Mathf.Min(o.opening.width, o.opening.height) >= 4f * WorldScale)
+                : null;
+            if (Application.isPlaying && Camera.main != null && Camera.main.TryGetComponent(out WolfCinematicPostProcess post))
+            {
+                post.ClearAtrium();
+            }
             ApplyCinematicRenderSettings();
 
             Transform root = ResetGeneratedRoot();
@@ -148,6 +191,8 @@ namespace WolfMini.Level
             BuildDoorways(root);
             Physics.SyncTransforms();
             BuildProps(root);
+            BuildClassicStairCoreLighting(root);
+            BuildGuardedStairwellLighting(root);
             BuildLongCorridorDownlights(root);
             BuildChandeliers(root);
             BuildFloorOpeningLighting(root);
@@ -158,10 +203,21 @@ namespace WolfMini.Level
 
         private Transform ResetGeneratedRoot()
         {
-            GeneratedLevelRoot existing = GetComponentInChildren<GeneratedLevelRoot>(true);
-            if (existing != null)
+            // Editor verification tools can request several rebuilds in quick
+            // succession (including across a domain reload). Remove every
+            // generated root so stale geometry and realtime lights can never
+            // accumulate and multiply the room exposure.
+            // A script/domain reload can leave an older generated root whose
+            // marker component is temporarily unavailable. The stable root
+            // name is a second guard against retaining that stale hierarchy.
+            for (int childIndex = transform.childCount - 1; childIndex >= 0; childIndex--)
             {
-                DestroySafely(existing.gameObject);
+                Transform child = transform.GetChild(childIndex);
+                if (child != null &&
+                    (child.GetComponent<GeneratedLevelRoot>() != null || child.name == "Generated Sector Level"))
+                {
+                    DestroySafely(child.gameObject);
+                }
             }
 
             GameObject root = new GameObject("Generated Sector Level");
@@ -262,6 +318,24 @@ namespace WolfMini.Level
                     foreach (Rect piece in SubtractVerticalOpenings(area, ceilingY))
                     {
                         AddCeilingQuad(buffer, ceilingSubmesh, piece, ceilingY);
+                    }
+                }
+            }
+
+            if (definition.classicStairCores != null)
+            {
+                foreach (ClassicUStairCoreSpec core in definition.classicStairCores)
+                {
+                    if (core != null)
+                    {
+                        AddClassicUStairCoreGeometry(
+                            buffer,
+                            floorSubmesh,
+                            ceilingSubmesh,
+                            wallSubmesh,
+                            overrideSubmeshes,
+                            overrideMaterials,
+                            core);
                     }
                 }
             }
@@ -406,6 +480,14 @@ namespace WolfMini.Level
             receiver.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshRenderer renderer = receiver.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = material;
+            if (InHall(renderer.bounds.center))
+            {
+                var finish = new MaterialPropertyBlock();
+                finish.SetFloat("_Glossiness", ceiling ? 0.62f : 0.77f);
+                finish.SetFloat("_BumpScale", ceiling ? 0.32f : 0.68f);
+                finish.SetColor("_Color", material.color * (ceiling ? 0.78f : 0.77f));
+                renderer.SetPropertyBlock(finish);
+            }
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             renderer.receiveShadows = true;
             // The reference ceiling carries direct lamp streaks but does not
@@ -507,6 +589,522 @@ namespace WolfMini.Level
         }
 
         /// <summary>
+        /// Builds one enclosed three-storey U-shaped staircase as a single
+        /// architectural system. The four flights, two turn landings, three
+        /// facade portals, outside walls and
+        /// central spine all come from the same local frame, so no generic
+        /// atrium edges or automatic railings are involved.
+        /// </summary>
+        private void AddClassicUStairCoreGeometry(
+            WolfMeshBuffer buffer,
+            int floorSubmesh,
+            int ceilingSubmesh,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            ClassicUStairCoreSpec core)
+        {
+            int upperSign = core.runSign >= 0 ? 1 : -1;
+            var lowerToLowerLanding = new StairwellSpec
+            {
+                opening = core.LowerFlight,
+                topY = core.lowerLandingY,
+                bottomY = core.bottomY,
+                alongZ = core.alongZ,
+                descendSign = -upperSign,
+                stepCount = core.stepCount,
+                treadUvScale = core.treadUvScale
+            };
+            var lowerLandingToMiddle = new StairwellSpec
+            {
+                opening = core.UpperFlight,
+                topY = core.middleY,
+                bottomY = core.lowerLandingY,
+                alongZ = core.alongZ,
+                descendSign = upperSign,
+                stepCount = core.stepCount,
+                treadUvScale = core.treadUvScale
+            };
+            var middleToUpperLanding = new StairwellSpec
+            {
+                opening = core.LowerFlight,
+                topY = core.upperLandingY,
+                bottomY = core.middleY,
+                alongZ = core.alongZ,
+                descendSign = -upperSign,
+                stepCount = core.stepCount,
+                treadUvScale = core.treadUvScale
+            };
+            var upperLandingToTop = new StairwellSpec
+            {
+                opening = core.UpperFlight,
+                topY = core.topY,
+                bottomY = core.upperLandingY,
+                alongZ = core.alongZ,
+                descendSign = upperSign,
+                stepCount = core.stepCount,
+                treadUvScale = core.treadUvScale
+            };
+            AddOpenStairFlightGeometry(buffer, floorSubmesh, lowerToLowerLanding);
+            AddOpenStairFlightGeometry(buffer, floorSubmesh, lowerLandingToMiddle);
+            AddOpenStairFlightGeometry(buffer, floorSubmesh, middleToUpperLanding);
+            AddOpenStairFlightGeometry(buffer, floorSubmesh, upperLandingToTop);
+
+            // Soffit slabs close all four flights from below with the same
+            // thickness as the landing slabs, so looking up the shaft shows
+            // solid stair undersides instead of floating treads.
+            AddOpenStairFlightSoffit(buffer, ceilingSubmesh, lowerToLowerLanding, core.landingSlabThickness);
+            AddOpenStairFlightSoffit(buffer, ceilingSubmesh, lowerLandingToMiddle, core.landingSlabThickness);
+            AddOpenStairFlightSoffit(buffer, ceilingSubmesh, middleToUpperLanding, core.landingSlabThickness);
+            AddOpenStairFlightSoffit(buffer, ceilingSubmesh, upperLandingToTop, core.landingSlabThickness);
+
+            AddClassicCoreLandingGeometry(
+                buffer, floorSubmesh, ceilingSubmesh, wallSubmesh,
+                overrideSubmeshes, overrideMaterials, core, core.lowerLandingY);
+            AddClassicCoreLandingGeometry(
+                buffer, floorSubmesh, ceilingSubmesh, wallSubmesh,
+                overrideSubmeshes, overrideMaterials, core, core.upperLandingY);
+
+            float wallHeight = core.enclosureTopY - core.bottomY;
+            float frontCenterRun = -core.wallThickness * 0.5f;
+            float backInnerRun = core.flightRun + core.landingDepth;
+            float backCenterRun = backInnerRun + core.wallThickness * 0.5f;
+            float roomLateralMin = core.alongZ
+                ? core.roomArea.xMin - core.origin.x
+                : core.roomArea.yMin - core.origin.y;
+            float roomLateralMax = core.alongZ
+                ? core.roomArea.xMax - core.origin.x
+                : core.roomArea.yMax - core.origin.y;
+
+            // Lower-floor portal: the lower lane returns straight into the
+            // vestibule outside the core.
+            AddClassicCorePortalBand(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontCenterRun, roomLateralMin, roomLateralMax,
+                core.LowerLaneOffset - core.flightWidth * 0.5f,
+                core.LowerLaneOffset + core.flightWidth * 0.5f,
+                core.bottomY, core.portalHeight);
+
+            float lowerHeaderBase = core.bottomY + core.portalHeight;
+            AddClassicCoreFullFacadeBand(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontCenterRun, roomLateralMin, roomLateralMax,
+                lowerHeaderBase, core.middleY - lowerHeaderBase);
+
+            // Middle floor is the shared storey landing: one broad portal lets
+            // the player leave the arriving lane, cross the two-metre
+            // vestibule and immediately enter the next ascending lane.
+            AddClassicCorePortalBand(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontCenterRun, roomLateralMin, roomLateralMax,
+                core.LateralMin, core.LateralMax,
+                core.middleY, core.portalHeight);
+
+            float middleHeaderBase = core.middleY + core.portalHeight;
+            AddClassicCoreFullFacadeBand(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontCenterRun, roomLateralMin, roomLateralMax,
+                middleHeaderBase, core.topY - middleHeaderBase);
+
+            // Top-floor portal is aligned with the same upper lane and room
+            // door axis as the original middle-floor entrance.
+            AddClassicCorePortalBand(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontCenterRun, roomLateralMin, roomLateralMax,
+                -core.flightWidth * 0.5f,
+                core.flightWidth * 0.5f,
+                core.topY, core.portalHeight);
+
+            float upperHeaderBase = core.topY + core.portalHeight;
+            AddClassicCoreFullFacadeBand(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontCenterRun, roomLateralMin, roomLateralMax,
+                upperHeaderBase, core.enclosureTopY - upperHeaderBase);
+
+            // Outer enclosure walls and the back wall meet the facade on their
+            // centerlines, creating closed 30 cm masonry corners.
+            AddClassicCoreWallBox(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                core.LocalToWorld(frontCenterRun, core.LateralMin - core.wallThickness * 0.5f),
+                core.LocalToWorld(backCenterRun, core.LateralMin - core.wallThickness * 0.5f),
+                core.bottomY, wallHeight, core.wallThickness);
+            AddClassicCoreWallBox(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                core.LocalToWorld(backCenterRun, core.LateralMax + core.wallThickness * 0.5f),
+                core.LocalToWorld(frontCenterRun, core.LateralMax + core.wallThickness * 0.5f),
+                core.bottomY, wallHeight, core.wallThickness);
+            AddClassicCoreWallBox(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                core.LocalToWorld(backCenterRun, core.LateralMin - core.wallThickness * 0.5f),
+                core.LocalToWorld(backCenterRun, core.LateralMax + core.wallThickness * 0.5f),
+                core.bottomY, wallHeight, core.wallThickness);
+
+            // The old full-height spine wall is gone: classic scissor-stair
+            // balustrades along the slit between the lanes come from
+            // BuildRailings, while stepped stringer skirts close the flights'
+            // inner sides down to their soffits so the stairs stay solid
+            // masonry when seen across the slit.
+            AddClassicCoreStringerSkirts(buffer, floorSubmesh, core);
+        }
+
+        /// <summary>
+        /// Local descriptions of the four core flights on the divider slit:
+        /// which lane each runs in and its floor levels. Lower-lane flights
+        /// have their top edge at the landing (local run = flightRun), the
+        /// upper-lane flights arrive there with their mouths instead.
+        /// </summary>
+        private static (bool lowerLane, float topY, float bottomY)[] ClassicCoreFlightSpans(ClassicUStairCoreSpec core)
+        {
+            return new[]
+            {
+                (true, core.lowerLandingY, core.bottomY),
+                (false, core.middleY, core.lowerLandingY),
+                (true, core.upperLandingY, core.middleY),
+                (false, core.topY, core.upperLandingY)
+            };
+        }
+
+        /// <summary>
+        /// Local lateral coordinate of a lane's slit-side edge (the face the
+        /// old spine wall used to occupy).
+        /// </summary>
+        private static float ClassicCoreSlitEdgeLateral(ClassicUStairCoreSpec core, bool lowerLane)
+        {
+            int laneSign = core.lowerLaneSign >= 0 ? 1 : -1;
+            return lowerLane
+                ? core.LowerLaneOffset - laneSign * core.flightWidth * 0.5f
+                : laneSign * core.flightWidth * 0.5f;
+        }
+
+        /// <summary>
+        /// Stepped stringer skirts along the slit side of every flight: one
+        /// vertical quad per step from the sloped soffit up to the tread
+        /// surface, facing across the slit. They close the side of the stair
+        /// mass that the removed spine wall used to hide, exactly like the
+        /// painted stringer of a classic scissor stair.
+        /// </summary>
+        private void AddClassicCoreStringerSkirts(WolfMeshBuffer buffer, int floorSubmesh, ClassicUStairCoreSpec core)
+        {
+            int laneSign = core.lowerLaneSign >= 0 ? 1 : -1;
+            int steps = Mathf.Max(2, core.stepCount);
+            float tread = core.flightRun / steps;
+            float module = WolfMiniConstants.FloorTextureModule / Mathf.Max(1f, core.treadUvScale);
+
+            foreach ((bool lowerLane, float topY, float bottomY) in ClassicCoreFlightSpans(core))
+            {
+                float riser = (topY - bottomY) / steps;
+                float edgeLat = ClassicCoreSlitEdgeLateral(core, lowerLane);
+                float outward = lowerLane ? -laneSign : laneSign;
+                Vector3 normal = core.alongZ
+                    ? new Vector3(outward, 0f, 0f)
+                    : new Vector3(0f, 0f, outward);
+
+                // Local run of the flight's top edge and its descent direction.
+                float topRun = lowerLane ? core.flightRun : 0f;
+                float descend = lowerLane ? -1f : 1f;
+                float soffitHigh = topY - core.landingSlabThickness;
+                float soffitSlopePerRun = descend * (-(topY - bottomY) / core.flightRun);
+
+                for (int step = 0; step < steps; step++)
+                {
+                    float nearRun = topRun + descend * step * tread;
+                    float farRun = nearRun + descend * tread;
+                    float treadY = topY - step * riser;
+                    float soffitNear = soffitHigh + (nearRun - topRun) * soffitSlopePerRun;
+                    float soffitFar = soffitHigh + (farRun - topRun) * soffitSlopePerRun;
+
+                    Vector2 nearXZ = core.LocalToWorld(nearRun, edgeLat);
+                    Vector2 farXZ = core.LocalToWorld(farRun, edgeLat);
+                    Vector3 nearBottom = new Vector3(nearXZ.x, soffitNear, nearXZ.y);
+                    Vector3 farBottom = new Vector3(farXZ.x, soffitFar, farXZ.y);
+                    Vector3 nearTop = new Vector3(nearXZ.x, treadY, nearXZ.y);
+                    Vector3 farTop = new Vector3(farXZ.x, treadY, farXZ.y);
+
+                    // Same winding convention as the railing boxes: the quad's
+                    // bottom edge runs along Cross(normal, up).
+                    Vector3 along = Vector3.Cross(normal, Vector3.up);
+                    bool nearFirst = Vector3.Dot(farBottom - nearBottom, along) >= 0f;
+                    Vector3 bl = nearFirst ? nearBottom : farBottom;
+                    Vector3 br = nearFirst ? farBottom : nearBottom;
+                    Vector3 tr = nearFirst ? farTop : nearTop;
+                    Vector3 tl = nearFirst ? nearTop : farTop;
+
+                    float uMin = Mathf.Min(nearRun, farRun) / module;
+                    float vMin = Mathf.Min(soffitNear, soffitFar) / module;
+                    Rect uv = new Rect(uMin, vMin, tread / module, (treadY - Mathf.Min(soffitNear, soffitFar)) / module);
+                    buffer.AddQuad(floorSubmesh, bl, br, tr, tl, normal, uv);
+                }
+            }
+        }
+
+        private void AddClassicCoreLandingGeometry(
+            WolfMeshBuffer buffer,
+            int floorSubmesh,
+            int ceilingSubmesh,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            ClassicUStairCoreSpec core,
+            float landingY)
+        {
+            Rect landing = core.LandingArea;
+            AddFloorQuad(buffer, floorSubmesh, landing, landingY, WolfMiniConstants.FloorTextureModule);
+            float landingUnderside = landingY - core.landingSlabThickness;
+            AddCeilingQuad(buffer, ceilingSubmesh, landing, landingUnderside);
+            foreach (WallSegmentSpec edge in new[]
+            {
+                new WallSegmentSpec { start = new Vector2(landing.xMin, landing.yMin), end = new Vector2(landing.xMax, landing.yMin), baseY = landingUnderside, height = core.landingSlabThickness, style = core.wallStyle },
+                new WallSegmentSpec { start = new Vector2(landing.xMax, landing.yMin), end = new Vector2(landing.xMax, landing.yMax), baseY = landingUnderside, height = core.landingSlabThickness, style = core.wallStyle },
+                new WallSegmentSpec { start = new Vector2(landing.xMax, landing.yMax), end = new Vector2(landing.xMin, landing.yMax), baseY = landingUnderside, height = core.landingSlabThickness, style = core.wallStyle },
+                new WallSegmentSpec { start = new Vector2(landing.xMin, landing.yMax), end = new Vector2(landing.xMin, landing.yMin), baseY = landingUnderside, height = core.landingSlabThickness, style = core.wallStyle }
+            })
+            {
+                EmitWall(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, edge);
+            }
+        }
+
+        private static void AddOpenStairFlightGeometry(WolfMeshBuffer buffer, int floorSubmesh, StairwellSpec stairwell)
+        {
+            Rect opening = stairwell.opening;
+            float depth = stairwell.topY - stairwell.bottomY;
+            int steps = Mathf.Max(2, stairwell.stepCount);
+            float run = stairwell.alongZ ? opening.height : opening.width;
+            float tread = run / steps;
+            float riser = depth / steps;
+            float module = WolfMiniConstants.FloorTextureModule / Mathf.Max(1f, stairwell.treadUvScale);
+            int sign = stairwell.descendSign >= 0 ? 1 : -1;
+            float topEdge = stairwell.alongZ
+                ? (sign > 0 ? opening.yMin : opening.yMax)
+                : (sign > 0 ? opening.xMin : opening.xMax);
+
+            for (int step = 0; step < steps; step++)
+            {
+                float near = topEdge + sign * step * tread;
+                float far = near + sign * tread;
+                float treadSurfaceY = stairwell.topY - step * riser;
+                Rect treadRect = stairwell.alongZ
+                    ? Rect.MinMaxRect(opening.xMin, Mathf.Min(near, far), opening.xMax, Mathf.Max(near, far))
+                    : Rect.MinMaxRect(Mathf.Min(near, far), opening.yMin, Mathf.Max(near, far), opening.yMax);
+                AddFloorQuad(buffer, floorSubmesh, treadRect, treadSurfaceY, module);
+                if (step > 0)
+                {
+                    AddStairRiser(buffer, floorSubmesh, stairwell, opening, sign, near, treadSurfaceY, treadSurfaceY + riser, module);
+                }
+            }
+
+            float mouthPlane = topEdge + sign * run;
+            AddStairRiser(
+                buffer, floorSubmesh, stairwell, opening, sign, mouthPlane,
+                stairwell.bottomY, stairwell.bottomY + riser, module);
+        }
+
+        /// <summary>
+        /// Sloped soffit closing an open stair flight from below: treads are
+        /// top faces only, so without it the flight reads from underneath as
+        /// floating slats with the shaft visible between them. The plane runs
+        /// one slab thickness under the tread heel line: its high end hides
+        /// inside the facade wall, its low end continues the lower landing's
+        /// underside plane exactly, and the lane walls close both sides.
+        /// </summary>
+        private static void AddOpenStairFlightSoffit(
+            WolfMeshBuffer buffer,
+            int ceilingSubmesh,
+            StairwellSpec stairwell,
+            float slabThickness)
+        {
+            Rect o = stairwell.opening;
+            int sign = stairwell.descendSign >= 0 ? 1 : -1;
+            float topEdge = stairwell.alongZ
+                ? (sign > 0 ? o.yMin : o.yMax)
+                : (sign > 0 ? o.xMin : o.xMax);
+            float mouth = stairwell.alongZ
+                ? (sign > 0 ? o.yMax : o.yMin)
+                : (sign > 0 ? o.xMax : o.xMin);
+            float yHigh = stairwell.topY - slabThickness;
+            float yLow = stairwell.bottomY - slabThickness;
+            float slope = (yLow - yHigh) / (mouth - topEdge);
+
+            const float module = WolfMiniConstants.FloorTextureModule;
+            Rect uv = new Rect(o.x / module, o.y / module, o.width / module, o.height / module);
+
+            if (stairwell.alongZ)
+            {
+                float yzMin = yHigh + (o.yMin - topEdge) * slope;
+                float yzMax = yHigh + (o.yMax - topEdge) * slope;
+                buffer.AddQuad(ceilingSubmesh,
+                    new Vector3(o.xMax, yzMin, o.yMin),
+                    new Vector3(o.xMin, yzMin, o.yMin),
+                    new Vector3(o.xMin, yzMax, o.yMax),
+                    new Vector3(o.xMax, yzMax, o.yMax),
+                    new Vector3(0f, -1f, slope).normalized, uv);
+            }
+            else
+            {
+                float yxMin = yHigh + (o.xMin - topEdge) * slope;
+                float yxMax = yHigh + (o.xMax - topEdge) * slope;
+                buffer.AddQuad(ceilingSubmesh,
+                    new Vector3(o.xMax, yxMax, o.yMin),
+                    new Vector3(o.xMin, yxMin, o.yMin),
+                    new Vector3(o.xMin, yxMin, o.yMax),
+                    new Vector3(o.xMax, yxMax, o.yMax),
+                    new Vector3(slope, -1f, 0f).normalized, uv);
+            }
+        }
+
+        private void AddClassicCorePortalBand(
+            WolfMeshBuffer buffer,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            ClassicUStairCoreSpec core,
+            float frontRun,
+            float roomMin,
+            float roomMax,
+            float portalMin,
+            float portalMax,
+            float baseY,
+            float height)
+        {
+            AddClassicCoreFacadePiece(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontRun, roomMin, portalMin, baseY, height);
+            AddClassicCoreFacadePiece(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontRun, portalMax, roomMax, baseY, height);
+        }
+
+        private void AddClassicCoreFullFacadeBand(
+            WolfMeshBuffer buffer,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            ClassicUStairCoreSpec core,
+            float frontRun,
+            float roomMin,
+            float roomMax,
+            float baseY,
+            float height)
+        {
+            AddClassicCoreFacadePiece(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                frontRun, roomMin, roomMax, baseY, height);
+        }
+
+        private void AddClassicCoreFacadePiece(
+            WolfMeshBuffer buffer,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            ClassicUStairCoreSpec core,
+            float frontRun,
+            float lateralMin,
+            float lateralMax,
+            float baseY,
+            float height)
+        {
+            if (lateralMax <= lateralMin + 0.001f || height <= 0.001f)
+            {
+                return;
+            }
+
+            AddClassicCoreWallBox(
+                buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, core,
+                core.LocalToWorld(frontRun, lateralMin),
+                core.LocalToWorld(frontRun, lateralMax),
+                baseY, height, core.wallThickness);
+        }
+
+        private void AddClassicCoreWallBox(
+            WolfMeshBuffer buffer,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            ClassicUStairCoreSpec core,
+            Vector2 start,
+            Vector2 end,
+            float baseY,
+            float height,
+            float thickness)
+        {
+            AddWallBoxGeometry(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, new WallBoxSpec
+            {
+                start = start,
+                end = end,
+                baseY = baseY,
+                height = height,
+                thickness = thickness,
+                style = core.wallStyle
+            });
+        }
+
+        private void AddWallBoxGeometry(
+            WolfMeshBuffer buffer,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            WallBoxSpec wall)
+        {
+            Vector2 delta = wall.end - wall.start;
+            float length = delta.magnitude;
+            if (length <= 0.001f || wall.thickness <= 0f || wall.height <= 0f)
+            {
+                return;
+            }
+
+            Vector2 along = delta / length;
+            Vector2 left = new Vector2(-along.y, along.x) * (wall.thickness * 0.5f);
+            Vector2 p0 = wall.start + left;
+            Vector2 p1 = wall.end + left;
+            Vector2 p2 = wall.end - left;
+            Vector2 p3 = wall.start - left;
+
+            foreach (WallSegmentSpec side in new[]
+            {
+                new WallSegmentSpec { start = p1, end = p0, baseY = wall.baseY, height = wall.height, style = wall.style },
+                new WallSegmentSpec { start = p0, end = p3, baseY = wall.baseY, height = wall.height, style = wall.style },
+                new WallSegmentSpec { start = p3, end = p2, baseY = wall.baseY, height = wall.height, style = wall.style },
+                new WallSegmentSpec { start = p2, end = p1, baseY = wall.baseY, height = wall.height, style = wall.style }
+            })
+            {
+                EmitWall(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, side);
+            }
+
+            float topY = wall.baseY + wall.height;
+            AddWallStyleCap(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, wall.style,
+                p3, p2, p1, p0, topY, Vector3.up, length, wall.thickness);
+            AddWallStyleCap(buffer, wallSubmesh, overrideSubmeshes, overrideMaterials, wall.style,
+                p0, p1, p2, p3, wall.baseY, Vector3.down, length, wall.thickness);
+        }
+
+        private void AddWallStyleCap(
+            WolfMeshBuffer buffer,
+            int wallSubmesh,
+            Dictionary<Material, int> overrideSubmeshes,
+            List<Material> overrideMaterials,
+            int style,
+            Vector2 a,
+            Vector2 b,
+            Vector2 c,
+            Vector2 d,
+            float y,
+            Vector3 normal,
+            float length,
+            float width)
+        {
+            Rect uv = new Rect(0f, 0f, length / Module, width / Module);
+            Vector3 va = new Vector3(a.x, y, a.y);
+            Vector3 vb = new Vector3(b.x, y, b.y);
+            Vector3 vc = new Vector3(c.x, y, c.y);
+            Vector3 vd = new Vector3(d.x, y, d.y);
+            if (materialLibrary.TryGetWallOverride(style, out Material material, out _))
+            {
+                int submesh = GetOverrideSubmesh(overrideSubmeshes, overrideMaterials, material);
+                buffer.AddQuad(submesh, va, vb, vc, vd, normal, uv);
+                return;
+            }
+
+            Rect window = WolfFull3DMaterialLibrary.GetWallTileUV(style);
+            buffer.AddQuad(wallSubmesh, va, vb, vc, vd, normal, uv, window.min);
+        }
+
+        /// <summary>
         /// Pieces of a horizontal rectangle at <paramref name="planeY"/> left
         /// after cutting vertical openings out of it. Stairwells consume the
         /// lower floor inside their shaft; floor openings leave that floor
@@ -524,6 +1122,19 @@ namespace WolfMini.Level
                 }
 
                 pieces = SubtractRect(pieces, stairwell.opening);
+            }
+
+            if (definition.classicStairCores != null)
+            {
+                foreach (ClassicUStairCoreSpec core in definition.classicStairCores)
+                {
+                    if (core == null || planeY > core.topY + eps || planeY <= core.bottomY + eps)
+                    {
+                        continue;
+                    }
+
+                    pieces = SubtractRect(pieces, core.ShaftOpening);
+                }
             }
 
             if (definition.floorOpenings == null)
@@ -716,6 +1327,11 @@ namespace WolfMini.Level
             Rect o = stairwell.opening;
             int sign = stairwell.descendSign >= 0 ? 1 : -1;
             float t = Mathf.Max(0.01f, stairwell.wallThickness);
+            // In the guarded scissor room the upper flight starts beside the
+            // entrance door and climbs away from it. Its generic inner side
+            // wall and head wall read as one stray room partition directly
+            // opposite that door. This flight gets an open balustrade instead.
+            bool openGuardedUpperFlight = stairwell.guardPitSides && sign < 0 && !stairwell.alongZ;
 
             if (stairwell.alongZ)
             {
@@ -743,16 +1359,25 @@ namespace WolfMini.Level
                 {
                     yield return MakeShaftWall(stairwell, new Vector2(o.xMin - t, zMouth), new Vector2(o.xMin, zMouth));
                     yield return MakeShaftWall(stairwell, new Vector2(o.xMax, zMouth), new Vector2(o.xMax + t, zMouth));
-                    yield return MakeShaftWall(stairwell, new Vector2(o.xMax + t, zHeadOut), new Vector2(o.xMin - t, zHeadOut));
-                    yield return MakeShaftWall(stairwell, new Vector2(o.xMin - t, zHeadOut), new Vector2(o.xMin - t, zHead));
-                    yield return MakeShaftWall(stairwell, new Vector2(o.xMax + t, zHead), new Vector2(o.xMax + t, zHeadOut));
+                    if (!openGuardedUpperFlight)
+                    {
+                        yield return MakeShaftWall(stairwell, new Vector2(o.xMax + t, zHeadOut), new Vector2(o.xMin - t, zHeadOut));
+                        yield return MakeShaftWall(stairwell, new Vector2(o.xMin - t, zHeadOut), new Vector2(o.xMin - t, zHead));
+                        yield return MakeShaftWall(stairwell, new Vector2(o.xMax + t, zHead), new Vector2(o.xMax + t, zHeadOut));
+                    }
                 }
             }
             else
             {
-                yield return MakeShaftWall(stairwell, new Vector2(o.xMax, o.yMin), new Vector2(o.xMin, o.yMin));
+                if (!openGuardedUpperFlight)
+                {
+                    yield return MakeShaftWall(stairwell, new Vector2(o.xMax, o.yMin), new Vector2(o.xMin, o.yMin));
+                }
                 yield return MakeShaftWall(stairwell, new Vector2(o.xMin, o.yMax), new Vector2(o.xMax, o.yMax));
-                yield return MakeShaftWall(stairwell, new Vector2(o.xMin, o.yMin - t), new Vector2(o.xMax, o.yMin - t));
+                if (!openGuardedUpperFlight)
+                {
+                    yield return MakeShaftWall(stairwell, new Vector2(o.xMin, o.yMin - t), new Vector2(o.xMax, o.yMin - t));
+                }
                 yield return MakeShaftWall(stairwell, new Vector2(o.xMax, o.yMax + t), new Vector2(o.xMin, o.yMax + t));
 
                 float xHead = sign > 0 ? o.xMin : o.xMax;
@@ -768,11 +1393,17 @@ namespace WolfMini.Level
                 }
                 else
                 {
-                    yield return MakeShaftWall(stairwell, new Vector2(xMouth, o.yMin), new Vector2(xMouth, o.yMin - t));
+                    if (!openGuardedUpperFlight)
+                    {
+                        yield return MakeShaftWall(stairwell, new Vector2(xMouth, o.yMin), new Vector2(xMouth, o.yMin - t));
+                    }
                     yield return MakeShaftWall(stairwell, new Vector2(xMouth, o.yMax + t), new Vector2(xMouth, o.yMax));
-                    yield return MakeShaftWall(stairwell, new Vector2(xHeadOut, o.yMin - t), new Vector2(xHeadOut, o.yMax + t));
-                    yield return MakeShaftWall(stairwell, new Vector2(xHead, o.yMin - t), new Vector2(xHeadOut, o.yMin - t));
-                    yield return MakeShaftWall(stairwell, new Vector2(xHeadOut, o.yMax + t), new Vector2(xHead, o.yMax + t));
+                    if (!openGuardedUpperFlight)
+                    {
+                        yield return MakeShaftWall(stairwell, new Vector2(xHeadOut, o.yMin - t), new Vector2(xHeadOut, o.yMax + t));
+                        yield return MakeShaftWall(stairwell, new Vector2(xHead, o.yMin - t), new Vector2(xHeadOut, o.yMin - t));
+                        yield return MakeShaftWall(stairwell, new Vector2(xHeadOut, o.yMax + t), new Vector2(xHead, o.yMax + t));
+                    }
                 }
             }
         }
@@ -815,15 +1446,16 @@ namespace WolfMini.Level
                     Rect o = opening.opening;
                     foreach (float plane in FloorPlanesCutByOpening(opening))
                     {
-                        AddOpeningEdgeRailings(buffer, postAnchors, o, new Vector2(o.xMin, o.yMin), new Vector2(o.xMax, o.yMin), plane);
-                        AddOpeningEdgeRailings(buffer, postAnchors, o, new Vector2(o.xMax, o.yMin), new Vector2(o.xMax, o.yMax), plane);
-                        AddOpeningEdgeRailings(buffer, postAnchors, o, new Vector2(o.xMax, o.yMax), new Vector2(o.xMin, o.yMax), plane);
-                        AddOpeningEdgeRailings(buffer, postAnchors, o, new Vector2(o.xMin, o.yMax), new Vector2(o.xMin, o.yMin), plane);
+                        AddOpeningEdgeRailings(buffer, postAnchors, opening, new Vector2(o.xMin, o.yMin), new Vector2(o.xMax, o.yMin), plane);
+                        AddOpeningEdgeRailings(buffer, postAnchors, opening, new Vector2(o.xMax, o.yMin), new Vector2(o.xMax, o.yMax), plane);
+                        AddOpeningEdgeRailings(buffer, postAnchors, opening, new Vector2(o.xMax, o.yMax), new Vector2(o.xMin, o.yMax), plane);
+                        AddOpeningEdgeRailings(buffer, postAnchors, opening, new Vector2(o.xMin, o.yMax), new Vector2(o.xMin, o.yMin), plane);
                     }
                 }
             }
 
             AddStairwellPitRailings(buffer, postAnchors);
+            AddClassicCoreBalustrades(buffer, postAnchors);
 
             if (buffer.IsEmpty)
             {
@@ -838,15 +1470,25 @@ namespace WolfMini.Level
             railings.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshRenderer renderer = railings.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = materialLibrary.RailMaterial;
+            if (hall != null)
+            {
+                if (gallerySteel == null)
+                {
+                    gallerySteel = new Material(Resources.Load<Shader>("WolfGallerySteel")) { hideFlags = HideFlags.DontSave };
+                }
+                Rect bounds = hall.opening;
+                gallerySteel.SetVector("_Hall", new Vector4(bounds.center.x, bounds.center.y, bounds.width / 2f, bounds.height / 2f));
+                renderer.sharedMaterial = gallerySteel;
+            }
             renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.BlendProbesAndSkybox;
             renderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.BlendProbes;
             renderer.receiveShadows = true;
             railings.AddComponent<MeshCollider>().sharedMesh = mesh;
         }
 
-        private void AddOpeningEdgeRailings(WolfMeshBuffer buffer, HashSet<Vector3Int> postAnchors, Rect opening, Vector2 start, Vector2 end, float plane)
+        private void AddOpeningEdgeRailings(WolfMeshBuffer buffer, HashSet<Vector3Int> postAnchors, FloorOpeningSpec opening, Vector2 start, Vector2 end, float plane)
         {
-            foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentStairwells(opening, start, end, plane))
+            foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentCuts(opening, start, end, plane))
             {
                 AddRailingRun(buffer, postAnchors, segment.start, segment.end, plane);
             }
@@ -886,6 +1528,11 @@ namespace WolfMini.Level
                     AddPitEdgeRailings(buffer, postAnchors, o, new Vector2(o.xMax, o.yMax), new Vector2(o.xMin, o.yMax), stairwell.topY);
                 }
 
+                if (stairwell.guardPitSides && stairwell.descendSign < 0 && !stairwell.alongZ)
+                {
+                    AddGuardedUpperFlightBalustrade(buffer, postAnchors, stairwell);
+                }
+
                 if (!stairwell.guardPitSides)
                 {
                     continue;
@@ -918,6 +1565,94 @@ namespace WolfMini.Level
                         AddPitEdgeRailings(buffer, postAnchors, o, new Vector2(xMouth, o.yMax), new Vector2(xMouth, o.yMin), stairwell.topY);
                     }
                 }
+            }
+        }
+
+        /// <summary>
+        /// Sloped guard on the open landing side of the scissor room's upper
+        /// flight. It replaces the removed full-height masonry partition and
+        /// follows the tread nosings from the entrance landing to the top floor.
+        /// </summary>
+        private static void AddGuardedUpperFlightBalustrade(
+            WolfMeshBuffer buffer,
+            HashSet<Vector3Int> postAnchors,
+            StairwellSpec stairwell)
+        {
+            Rect o = stairwell.opening;
+            int steps = Mathf.Max(2, stairwell.stepCount);
+            float run = o.width;
+            float tread = run / steps;
+            float riser = (stairwell.topY - stairwell.bottomY) / steps;
+            float railZ = o.yMin + RailingInset;
+
+            Vector3 top = new Vector3(o.xMax, stairwell.topY, railZ);
+            Vector3 mouth = new Vector3(o.xMin, stairwell.bottomY, railZ);
+            Vector3 slope = mouth - top;
+            float slopeLength = slope.magnitude;
+            Vector3 alongSlope = slope / slopeLength;
+            Vector3 side = Vector3.Cross(Vector3.up, alongSlope).normalized;
+            Vector3 middle = (top + mouth) * 0.5f;
+
+            AddRailingBox(
+                buffer,
+                middle + Vector3.up * (RailingGuardHeight - RailingTopRailHeight * 0.5f),
+                alongSlope,
+                side,
+                slopeLength,
+                RailingTopRailWidth,
+                RailingTopRailHeight);
+            foreach (float barHeight in SlopedRailingBarHeights)
+            {
+                AddRailingBox(
+                    buffer,
+                    middle + Vector3.up * barHeight,
+                    alongSlope,
+                    side,
+                    slopeLength,
+                    RailingBarSize,
+                    RailingBarSize);
+            }
+
+            var descendedRuns = new List<float> { RailingPostSize };
+            for (int step = 0; step < steps; step++)
+            {
+                descendedRuns.Add((step + 0.5f) * tread);
+            }
+
+            descendedRuns.Add(run - RailingPostSize);
+            foreach (float descended in descendedRuns)
+            {
+                int stepIndex = Mathf.Clamp(Mathf.FloorToInt(descended / tread), 0, steps - 1);
+                float treadY = stairwell.topY - stepIndex * riser;
+                float nosingY = stairwell.topY - descended * (riser / tread);
+                Vector3 basePosition = new Vector3(o.xMax - descended, treadY, railZ);
+                var anchor = new Vector3Int(
+                    Mathf.RoundToInt(basePosition.x * 1000f),
+                    Mathf.RoundToInt(basePosition.y * 1000f),
+                    Mathf.RoundToInt(basePosition.z * 1000f));
+                if (!postAnchors.Add(anchor))
+                {
+                    continue;
+                }
+
+                float postTop = nosingY + RailingPostHeight;
+                float postHeight = postTop - treadY;
+                AddRailingBox(
+                    buffer,
+                    basePosition + Vector3.up * (postHeight * 0.5f),
+                    Vector3.right,
+                    Vector3.forward,
+                    RailingPostSize,
+                    RailingPostSize,
+                    postHeight);
+                AddRailingBox(
+                    buffer,
+                    basePosition + Vector3.up * (postHeight + RailingPostCapHeight * 0.5f),
+                    Vector3.right,
+                    Vector3.forward,
+                    RailingPostCapSize,
+                    RailingPostCapSize,
+                    RailingPostCapHeight);
             }
         }
 
@@ -1003,6 +1738,164 @@ namespace WolfMini.Level
             }
         }
 
+        /// <summary>
+        /// Classic scissor-stair balustrades along the divider slit of every
+        /// U-stair core, in the same rail vocabulary as the gallery runs: a
+        /// sloped handrail with bars parallel to the flight and posts standing
+        /// on the treads, plus the short horizontal turn rail wrapping the
+        /// slit end on each intermediate landing.
+        /// </summary>
+        private void AddClassicCoreBalustrades(WolfMeshBuffer buffer, HashSet<Vector3Int> postAnchors)
+        {
+            if (definition.classicStairCores == null)
+            {
+                return;
+            }
+
+            foreach (ClassicUStairCoreSpec core in definition.classicStairCores)
+            {
+                if (core == null)
+                {
+                    continue;
+                }
+
+                foreach ((bool lowerLane, float topY, float bottomY) in ClassicCoreFlightSpans(core))
+                {
+                    AddFlightBalustrade(buffer, postAnchors, core, lowerLane, topY, bottomY);
+                }
+
+                AddLandingTurnRailing(buffer, postAnchors, core, core.lowerLandingY);
+                AddLandingTurnRailing(buffer, postAnchors, core, core.upperLandingY);
+            }
+        }
+
+        /// <summary>
+        /// Local lateral coordinate of the balustrade line of a lane: the
+        /// slit-side edge inset into the lane like every other guarded edge.
+        /// </summary>
+        private static float ClassicCoreRailLateral(ClassicUStairCoreSpec core, bool lowerLane)
+        {
+            int laneSign = core.lowerLaneSign >= 0 ? 1 : -1;
+            return lowerLane
+                ? core.LowerLaneOffset - laneSign * (core.flightWidth * 0.5f - RailingInset)
+                : laneSign * (core.flightWidth * 0.5f - RailingInset);
+        }
+
+        /// <summary>
+        /// One sloped balustrade run along a flight's slit edge: the handrail
+        /// and bars follow the nosing line from the flight's top edge to its
+        /// mouth, posts stand on the treads with their caps riding a clean
+        /// line above the rail, and at the landing end the handrail continues
+        /// as a short horizontal stub into the turn rail.
+        /// </summary>
+        private static void AddFlightBalustrade(
+            WolfMeshBuffer buffer,
+            HashSet<Vector3Int> postAnchors,
+            ClassicUStairCoreSpec core,
+            bool lowerLane,
+            float topY,
+            float bottomY)
+        {
+            int steps = Mathf.Max(2, core.stepCount);
+            float tread = core.flightRun / steps;
+            float riser = (topY - bottomY) / steps;
+            float railLat = ClassicCoreRailLateral(core, lowerLane);
+
+            // Lower-lane flights have their top edge at the landing side of
+            // the run, upper-lane flights at the facade side.
+            float topRun = lowerLane ? core.flightRun : 0f;
+            float mouthRun = lowerLane ? 0f : core.flightRun;
+            float descend = lowerLane ? -1f : 1f;
+
+            Vector2 topXZ = core.LocalToWorld(topRun, railLat);
+            Vector2 mouthXZ = core.LocalToWorld(mouthRun, railLat);
+            Vector3 pTop = new Vector3(topXZ.x, topY, topXZ.y);
+            Vector3 pMouth = new Vector3(mouthXZ.x, bottomY, mouthXZ.y);
+
+            Vector3 slopedDelta = pMouth - pTop;
+            float slopedLength = slopedDelta.magnitude;
+            Vector3 alongSloped = slopedDelta / slopedLength;
+            Vector3 side = Vector3.Cross(Vector3.up, alongSloped).normalized;
+            Vector3 mid = (pTop + pMouth) * 0.5f;
+
+            AddRailingBox(buffer, mid + Vector3.up * (RailingGuardHeight - RailingTopRailHeight * 0.5f),
+                alongSloped, side, slopedLength, RailingTopRailWidth, RailingTopRailHeight);
+            foreach (float barHeight in SlopedRailingBarHeights)
+            {
+                AddRailingBox(buffer, mid + Vector3.up * barHeight, alongSloped, side, slopedLength, RailingBarSize, RailingBarSize);
+            }
+
+            // Posts: one on every tread plus both run ends; each rises from
+            // its tread to one constant line above the sloped handrail.
+            Vector3 runDir3 = new Vector3(core.RunAxis.x, 0f, core.RunAxis.y);
+            var postRuns = new List<float> { topRun + descend * RailingPostSize };
+            for (int step = 0; step < steps; step++)
+            {
+                postRuns.Add(topRun + descend * (step + 0.5f) * tread);
+            }
+
+            postRuns.Add(mouthRun - descend * RailingPostSize);
+            foreach (float postRun in postRuns)
+            {
+                float descended = Mathf.Abs(postRun - topRun);
+                int stepIndex = Mathf.Clamp(Mathf.FloorToInt(descended / tread), 0, steps - 1);
+                float treadY = topY - stepIndex * riser;
+                float nosingY = topY - descended * (riser / tread);
+
+                Vector2 postXZ = core.LocalToWorld(postRun, railLat);
+                Vector3 basePosition = new Vector3(postXZ.x, treadY, postXZ.y);
+                var anchor = new Vector3Int(
+                    Mathf.RoundToInt(basePosition.x * 1000f),
+                    Mathf.RoundToInt(basePosition.y * 1000f),
+                    Mathf.RoundToInt(basePosition.z * 1000f));
+                if (!postAnchors.Add(anchor))
+                {
+                    continue;
+                }
+
+                float postTop = nosingY + RailingPostHeight;
+                float postHeight = postTop - treadY;
+                AddRailingBox(buffer, basePosition + Vector3.up * (postHeight * 0.5f),
+                    runDir3, Vector3.Cross(Vector3.up, runDir3), RailingPostSize, RailingPostSize, postHeight);
+                AddRailingBox(buffer, basePosition + Vector3.up * (postHeight + RailingPostCapHeight * 0.5f),
+                    runDir3, Vector3.Cross(Vector3.up, runDir3), RailingPostCapSize, RailingPostCapSize, RailingPostCapHeight);
+            }
+
+            // Horizontal handrail stub from the landing-side end into the turn
+            // rail line, so the rail wraps the slit end without a gap. Both
+            // lane rails meet the landing at the same guard height.
+            float landingY = lowerLane ? topY : bottomY;
+            float stubLength = RailingInset + RailingTopRailWidth;
+            Vector2 stubCenterXZ = core.LocalToWorld(core.flightRun + stubLength * 0.5f, railLat);
+            AddRailingBox(buffer,
+                new Vector3(stubCenterXZ.x, landingY + RailingGuardHeight - RailingTopRailHeight * 0.5f, stubCenterXZ.y),
+                runDir3, Vector3.Cross(Vector3.up, runDir3), stubLength, RailingTopRailWidth, RailingTopRailHeight);
+        }
+
+        /// <summary>
+        /// The short horizontal rail wrapping the slit end on an intermediate
+        /// landing, connecting the two lane balustrades around the U-turn.
+        /// </summary>
+        private static void AddLandingTurnRailing(
+            WolfMeshBuffer buffer,
+            HashSet<Vector3Int> postAnchors,
+            ClassicUStairCoreSpec core,
+            float landingY)
+        {
+            Vector2 a = core.LocalToWorld(core.flightRun, ClassicCoreRailLateral(core, false));
+            Vector2 b = core.LocalToWorld(core.flightRun, ClassicCoreRailLateral(core, true));
+
+            // AddRailingRun insets the line toward rotate(direction, -90°);
+            // order the ends so that push lands on the landing side.
+            Vector2 inward = new Vector2(-core.RunAxis.y, core.RunAxis.x);
+            if (Vector2.Dot(b - a, inward) < 0f)
+            {
+                (a, b) = (b, a);
+            }
+
+            AddRailingRun(buffer, postAnchors, a, b, landingY);
+        }
+
         /// <summary>Axis box from an orthonormal (along, side, up) frame: long faces, end caps, top and bottom.</summary>
         private static void AddRailingBox(WolfMeshBuffer buffer, Vector3 center, Vector3 along, Vector3 side, float length, float width, float height)
         {
@@ -1039,7 +1932,7 @@ namespace WolfMini.Level
             {
                 float baseY = plane - WolfMiniConstants.FloorSlabThickness;
 
-                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentStairwells(opening, new Vector2(opening.xMin, opening.yMin), new Vector2(opening.xMax, opening.yMin), plane))
+                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentCuts(spec, new Vector2(opening.xMin, opening.yMin), new Vector2(opening.xMax, opening.yMin), plane))
                 {
                     foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, style))
                     {
@@ -1047,7 +1940,7 @@ namespace WolfMini.Level
                     }
                 }
 
-                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentStairwells(opening, new Vector2(opening.xMax, opening.yMin), new Vector2(opening.xMax, opening.yMax), plane))
+                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentCuts(spec, new Vector2(opening.xMax, opening.yMin), new Vector2(opening.xMax, opening.yMax), plane))
                 {
                     foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, style))
                     {
@@ -1055,7 +1948,7 @@ namespace WolfMini.Level
                     }
                 }
 
-                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentStairwells(opening, new Vector2(opening.xMax, opening.yMax), new Vector2(opening.xMin, opening.yMax), plane))
+                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentCuts(spec, new Vector2(opening.xMax, opening.yMax), new Vector2(opening.xMin, opening.yMax), plane))
                 {
                     foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, style))
                     {
@@ -1063,7 +1956,7 @@ namespace WolfMini.Level
                     }
                 }
 
-                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentStairwells(opening, new Vector2(opening.xMin, opening.yMax), new Vector2(opening.xMin, opening.yMin), plane))
+                foreach (EdgeSegment segment in ClipOpeningEdgeByAdjacentCuts(spec, new Vector2(opening.xMin, opening.yMax), new Vector2(opening.xMin, opening.yMin), plane))
                 {
                     foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, style))
                     {
@@ -1106,12 +1999,13 @@ namespace WolfMini.Level
             return planes;
         }
 
-        private IEnumerable<EdgeSegment> ClipOpeningEdgeByAdjacentStairwells(Rect opening, Vector2 start, Vector2 end, float topY)
+        private IEnumerable<EdgeSegment> ClipOpeningEdgeByAdjacentCuts(FloorOpeningSpec spec, Vector2 start, Vector2 end, float topY)
         {
             const float eps = 0.001f;
+            Rect opening = spec.opening;
             bool alongX = Mathf.Abs(start.y - end.y) <= eps;
             bool alongZ = Mathf.Abs(start.x - end.x) <= eps;
-            if ((!alongX && !alongZ) || definition.stairwells == null)
+            if (!alongX && !alongZ)
             {
                 yield return new EdgeSegment(start, end);
                 yield break;
@@ -1121,40 +2015,35 @@ namespace WolfMini.Level
             float edgeMax = alongX ? Mathf.Max(start.x, end.x) : Mathf.Max(start.y, end.y);
             var blocked = new List<Vector2>();
 
-            foreach (StairwellSpec stairwell in definition.stairwells)
+            if (definition.stairwells != null)
             {
-                // Only stair shafts that cut through this floor plane can
-                // interrupt the band along it.
-                if (stairwell == null || topY > stairwell.topY + eps || topY < stairwell.bottomY - eps)
+                foreach (StairwellSpec stairwell in definition.stairwells)
                 {
-                    continue;
-                }
-
-                Rect stair = stairwell.opening;
-                if (!RectanglesTouchOnEdge(opening, stair, eps))
-                {
-                    continue;
-                }
-
-                if (alongX)
-                {
-                    float z = start.y;
-                    if (Mathf.Abs(stair.yMax - z) > eps && Mathf.Abs(stair.yMin - z) > eps)
+                    // Only stair shafts that cut through this floor plane can
+                    // interrupt the band along it.
+                    if (stairwell == null || topY > stairwell.topY + eps || topY < stairwell.bottomY - eps)
                     {
                         continue;
                     }
 
-                    AddBlockedInterval(blocked, edgeMin, edgeMax, stair.xMin, stair.xMax, eps);
+                    BlockEdgeIntervalByRect(blocked, stairwell.opening, opening, start, alongX, edgeMin, edgeMax, eps);
                 }
-                else
+            }
+
+            if (definition.floorOpenings != null)
+            {
+                foreach (FloorOpeningSpec other in definition.floorOpenings)
                 {
-                    float x = start.x;
-                    if (Mathf.Abs(stair.xMax - x) > eps && Mathf.Abs(stair.xMin - x) > eps)
+                    // An adjoining void that cuts the same floor plane continues
+                    // this one: two abutting rects read as one well, so no slab
+                    // band or guard rail may run along their shared seam.
+                    if (other == null || ReferenceEquals(other, spec) ||
+                        topY > other.topY + eps || topY <= other.bottomY + eps)
                     {
                         continue;
                     }
 
-                    AddBlockedInterval(blocked, edgeMin, edgeMax, stair.yMin, stair.yMax, eps);
+                    BlockEdgeIntervalByRect(blocked, other.opening, opening, start, alongX, edgeMin, edgeMax, eps);
                 }
             }
 
@@ -1277,6 +2166,48 @@ namespace WolfMini.Level
             }
         }
 
+        /// <summary>
+        /// Blocks the interval of an opening's edge covered by an adjacent cut
+        /// rect (stair shaft or neighbouring void) whose boundary lies on the
+        /// edge line; rects that merely overlap or sit elsewhere are ignored.
+        /// </summary>
+        private static void BlockEdgeIntervalByRect(
+            List<Vector2> blocked,
+            Rect cut,
+            Rect opening,
+            Vector2 start,
+            bool alongX,
+            float edgeMin,
+            float edgeMax,
+            float eps)
+        {
+            if (!RectanglesTouchOnEdge(opening, cut, eps))
+            {
+                return;
+            }
+
+            if (alongX)
+            {
+                float z = start.y;
+                if (Mathf.Abs(cut.yMax - z) > eps && Mathf.Abs(cut.yMin - z) > eps)
+                {
+                    return;
+                }
+
+                AddBlockedInterval(blocked, edgeMin, edgeMax, cut.xMin, cut.xMax, eps);
+            }
+            else
+            {
+                float x = start.x;
+                if (Mathf.Abs(cut.xMax - x) > eps && Mathf.Abs(cut.xMin - x) > eps)
+                {
+                    return;
+                }
+
+                AddBlockedInterval(blocked, edgeMin, edgeMax, cut.yMin, cut.yMax, eps);
+            }
+        }
+
         private static EdgeSegment MakeEdgeSegment(Vector2 start, Vector2 end, bool alongX, float min, float max)
         {
             if (alongX)
@@ -1299,49 +2230,131 @@ namespace WolfMini.Level
         /// Two-sided slab faces on the two transverse sides of the stair opening.
         /// The long sides are already covered by the full-height shaft walls, so
         /// emitting only these end bands avoids duplicate faces along the sides.
+        /// The band over the mouth is emitted only while a walkable floor at the
+        /// top plane actually borders the mouth: a flight that surfaces into a
+        /// void (a landing well, an atrium) has no slab there, and the phantom
+        /// band would hang one riser short of a player height over the last
+        /// tread and seal the staircase.
         /// </summary>
         private IEnumerable<WallSegmentSpec> CreateStairwellSlabEdges(StairwellSpec stairwell)
         {
             Rect o = stairwell.opening;
             float baseY = stairwell.topY - WolfMiniConstants.FloorSlabThickness;
             const float height = WolfMiniConstants.FloorSlabThickness;
+            int sign = stairwell.descendSign >= 0 ? 1 : -1;
+            bool mouthHasFloor = FloorBordersStairwellMouth(stairwell);
 
             if (stairwell.alongZ)
             {
-                foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMin, o.yMin), new Vector2(o.xMax, o.yMin), stairwell.topY))
+                if (sign > 0 || mouthHasFloor)
                 {
-                    foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                    foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMin, o.yMin), new Vector2(o.xMax, o.yMin), stairwell.topY))
                     {
-                        yield return edge;
+                        foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                        {
+                            yield return edge;
+                        }
                     }
                 }
 
-                foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMax, o.yMax), new Vector2(o.xMin, o.yMax), stairwell.topY))
+                if (sign < 0 || mouthHasFloor)
                 {
-                    foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                    foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMax, o.yMax), new Vector2(o.xMin, o.yMax), stairwell.topY))
                     {
-                        yield return edge;
+                        foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                        {
+                            yield return edge;
+                        }
                     }
                 }
             }
             else
             {
-                foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMin, o.yMax), new Vector2(o.xMin, o.yMin), stairwell.topY))
+                if (sign > 0 || mouthHasFloor)
                 {
-                    foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                    foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMin, o.yMax), new Vector2(o.xMin, o.yMin), stairwell.topY))
                     {
-                        yield return edge;
+                        foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                        {
+                            yield return edge;
+                        }
                     }
                 }
 
-                foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMax, o.yMin), new Vector2(o.xMax, o.yMax), stairwell.topY))
+                if (sign < 0 || mouthHasFloor)
                 {
-                    foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                    foreach (EdgeSegment segment in ClipStairwellEdgeByAdjacentFloorOpenings(o, new Vector2(o.xMax, o.yMin), new Vector2(o.xMax, o.yMax), stairwell.topY))
                     {
-                        yield return edge;
+                        foreach (WallSegmentSpec edge in CreateDoubleSidedSlabEdge(segment.start, segment.end, baseY, height, stairwell.wallStyle))
+                        {
+                            yield return edge;
+                        }
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// True when a floor plane at the stairwell's top level still exists
+        /// right beyond the mouth, so the slab band across the mouth represents
+        /// a real floor edge instead of a floating beam.
+        /// </summary>
+        private bool FloorBordersStairwellMouth(StairwellSpec stairwell)
+        {
+            const float eps = 0.001f;
+            const float probeDepth = 0.25f;
+            Rect o = stairwell.opening;
+            int sign = stairwell.descendSign >= 0 ? 1 : -1;
+            Rect probe;
+            if (stairwell.alongZ)
+            {
+                float mouth = sign > 0 ? o.yMax : o.yMin;
+                probe = Rect.MinMaxRect(
+                    o.xMin,
+                    sign > 0 ? mouth : mouth - probeDepth,
+                    o.xMax,
+                    sign > 0 ? mouth + probeDepth : mouth);
+            }
+            else
+            {
+                float mouth = sign > 0 ? o.xMax : o.xMin;
+                probe = Rect.MinMaxRect(
+                    sign > 0 ? mouth : mouth - probeDepth,
+                    o.yMin,
+                    sign > 0 ? mouth + probeDepth : mouth,
+                    o.yMax);
+            }
+
+            foreach (SectorSpec sector in definition.sectors)
+            {
+                if (sector?.floorAreas == null || Mathf.Abs(sector.floorY - stairwell.topY) > eps)
+                {
+                    continue;
+                }
+
+                foreach (Rect area in sector.floorAreas)
+                {
+                    if (!area.Overlaps(probe))
+                    {
+                        continue;
+                    }
+
+                    Rect overlap = Rect.MinMaxRect(
+                        Mathf.Max(area.xMin, probe.xMin),
+                        Mathf.Max(area.yMin, probe.yMin),
+                        Mathf.Min(area.xMax, probe.xMax),
+                        Mathf.Min(area.yMax, probe.yMax));
+                    foreach (Rect piece in SubtractVerticalOpenings(overlap, stairwell.topY))
+                    {
+                        if (piece.width > eps && piece.height > eps)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            return false;
         }
 
         private static IEnumerable<WallSegmentSpec> CreateDoubleSidedSlabEdge(Vector2 start, Vector2 end, float baseY, float height, int style)
@@ -1430,6 +2443,25 @@ namespace WolfMini.Level
                 return;
             }
 
+            // The hall prints share an unlit atlas with other rooms. Only these
+            // panels need a Standard lighting pass, with their original UVs.
+            if (hall != null && (wall.style == 10 || wall.style == 12))
+            {
+                Vector2 mid = (wall.start + wall.end) * 0.5f;
+                if (InHall(new Vector3(mid.x, wall.baseY, mid.y)))
+                {
+                    if (printMaterial == null)
+                    {
+                        printMaterial = new Material(Resources.Load<Shader>("WolfAtriumPrint"))
+                        {
+                            mainTexture = materialLibrary.WallAtlasMaterial.mainTexture,
+                            hideFlags = HideFlags.DontSave
+                        };
+                        printMaterial.SetFloat("_WindowScale", materialLibrary.WallAtlasMaterial.GetFloat("_WindowScale"));
+                    }
+                    wallSubmesh = GetOverrideSubmesh(overrideSubmeshes, overrideMaterials, printMaterial);
+                }
+            }
             Rect window = WolfFull3DMaterialLibrary.GetWallTileUV(wall.style);
             AddAtlasWall(buffer, wallSubmesh, wall, window.min);
         }
@@ -2020,6 +3052,35 @@ namespace WolfMini.Level
         private float CeilingYAt(Vector3 position)
         {
             var point = new Vector2(position.x, position.z);
+
+            // The ordinary sector lookup does not know that floor and ceiling
+            // planes are cut away inside a classic stair shaft. A light over
+            // the lower turn landing therefore belongs under the next turn
+            // landing, while the upper one belongs under the top-storey
+            // ceiling. Resolving these two architectural surfaces explicitly
+            // prevents a fixture from floating at the removed middle ceiling
+            // directly in the player's path.
+            if (definition.classicStairCores != null)
+            {
+                foreach (ClassicUStairCoreSpec core in definition.classicStairCores)
+                {
+                    if (core == null || !core.LandingArea.Contains(point))
+                    {
+                        continue;
+                    }
+
+                    if (position.y <= core.middleY + 0.001f)
+                    {
+                        return core.upperLandingY - core.landingSlabThickness;
+                    }
+
+                    if (position.y <= core.topY + 0.001f)
+                    {
+                        return core.enclosureTopY;
+                    }
+                }
+            }
+
             SectorSpec best = null;
             foreach (SectorSpec sector in definition.sectors)
             {
@@ -2074,7 +3135,10 @@ namespace WolfMini.Level
             DestroySafely(bulb.GetComponent<Collider>());
 
             AddCeilingSpill(parent, name, basePosition, ceilingY, warm);
-            AddLampSurfaceReflections(parent, name, basePosition, ceilingY, warm);
+            if (!InHall(basePosition))
+            {
+                AddLampSurfaceReflections(parent, name, basePosition, ceilingY, warm);
+            }
 
             if (!withLight)
             {
@@ -2164,6 +3228,37 @@ namespace WolfMini.Level
             }
         }
 
+        private void AddGalleryAccents(Transform parent, FloorOpeningSpec opening, Color warm)
+        {
+            Rect rect = opening.opening;
+            // Skim the stairs and the gallery from the side corridor.
+            Vector3 gallery = new Vector3(rect.center.x, (opening.topY + opening.bottomY) * 0.5f, rect.yMin);
+            CreatePointLight(parent, "Gallery blue spill",
+                gallery + new Vector3(rect.width * 0.27f, 1.45f, -0.84f * Cell),
+                new Color(0.16f, 0.55f, 1f), 3.35f, 2.55f * Cell, LightShadows.None);
+            CreatePointLight(parent, "Stair blue spill",
+                gallery + new Vector3(-rect.width * 0.47f, 1.8f, -0.54f * Cell),
+                new Color(0.22f, 0.57f, 1f), 3.7f, 2.9f * Cell, LightShadows.None);
+            Light rake = CreateSpotLight(parent, "Gallery rail shadows",
+                gallery + new Vector3(rect.width * 0.32f, 2.45f, 1.3f * Cell),
+                new Vector3(1f, -0.38f, -0.50f), warm, 8f, 3.8f * Cell, 105f, LightShadows.Soft);
+            rake.shadowStrength = 0.93f;
+            rake.shadowBias = 0.012f;
+            rake.shadowNormalBias = 0.12f;
+            CreateSpotLight(parent, "Stair tread wash",
+                gallery + new Vector3(-rect.width * 0.70f, 2.45f, 0.5f * Cell),
+                new Vector3(0.20f, -1f, 0f), warm, 10f, 2.7f * Cell, 86f, LightShadows.None);
+            CreatePointLight(parent, "Gallery reflected light",
+                gallery + new Vector3(-rect.width * 0.12f, 2f, -0.65f * Cell),
+                new Color(0.22f, 0.48f, 0.84f), 1.05f, 2.55f * Cell, LightShadows.None);
+
+            // A broad reflected pool on the far half of the floor makes the
+            // bottom landing legible behind the middle storey's guard rail.
+            CreatePointLight(parent, "Atrium floor bounce",
+                new Vector3(rect.center.x - 1.6f * Cell, opening.bottomY + 2.2f, rect.center.y + 0.3f * Cell),
+                warm, 2.8f, 2.65f * Cell, LightShadows.None);
+        }
+
         private void BuildFloorOpeningLighting(Transform parent)
         {
             if (!buildLights || definition.floorOpenings == null || definition.floorOpenings.Count == 0)
@@ -2177,7 +3272,10 @@ namespace WolfMini.Level
             int index = 1;
             foreach (FloorOpeningSpec opening in definition.floorOpenings)
             {
-                if (opening == null)
+                // Small voids (stair wells) skip the atrium rig: the floor
+                // reflection pool and the downlight ring would hover over the
+                // flights. Same size gate as the chandeliers.
+                if (opening == null || Mathf.Min(opening.opening.width, opening.opening.height) < 4f * WorldScale)
                 {
                     continue;
                 }
@@ -2187,8 +3285,16 @@ namespace WolfMini.Level
                 float width = Mathf.Max(Cell, rect.width * 0.34f);
                 float depth = Mathf.Max(Cell, rect.height * 0.34f);
                 float radius = Mathf.Max(rect.width, rect.height) * 0.58f;
+                bool cinematic = opening == hall;
                 Color warm = Color.Lerp(WolfLevelContent.WarmLampColor, Color.white, 0.14f);
                 Color cool = Color.Lerp(WolfLevelContent.CoolLampColor, WolfLevelContent.WarmLampColor, 0.48f);
+
+                if (cinematic)
+                {
+                    warm = new Color(1f, 0.59f, 0.26f);
+                    cool = new Color(0.32f, 0.55f, 0.92f);
+                    AddGalleryAccents(group.transform, opening, warm);
+                }
 
                 Renderer atriumPool = CreateBoundedFloorReflectionQuad(
                     group.transform,
@@ -2208,7 +3314,7 @@ namespace WolfMini.Level
                     $"atrium lower fill {index:00}",
                     new Vector3(center.x, opening.bottomY + 1.25f * WorldScale, center.z),
                     warm,
-                    0.82f,
+                    cinematic ? 0.56f : 0.82f,
                     radius,
                     LightShadows.Soft);
                 lower.shadowStrength = 0.24f;
@@ -2218,7 +3324,7 @@ namespace WolfMini.Level
                     group.transform,
                     $"atrium vertical glow {index:00}",
                     new Vector3(center.x, Mathf.Lerp(opening.bottomY, opening.topY, 0.52f), center.z),
-                    Color.Lerp(warm, cool, 0.35f),
+                    cinematic ? cool : Color.Lerp(warm, cool, 0.35f),
                     0.38f,
                     radius * 0.82f,
                     LightShadows.None);
@@ -2228,7 +3334,7 @@ namespace WolfMini.Level
                     $"atrium upper fill {index:00}",
                     new Vector3(center.x, opening.topY + 1.35f * WorldScale, center.z),
                     cool,
-                    0.68f,
+                    cinematic ? 0.42f : 0.68f,
                     radius * 0.68f,
                     LightShadows.Soft);
                 upper.shadowStrength = 0.16f;
@@ -2239,6 +3345,443 @@ namespace WolfMini.Level
                 BuildAtriumNicheLights(group.transform, opening);
                 index++;
             }
+        }
+
+        /// <summary>
+        /// Atrium-inspired lighting scaled down for the two enclosed classic
+        /// stair cores. Recessed pairs sit under both turn slabs and on the top
+        /// ceiling, warm wall sconces follow every flight and landing, and a
+        /// restrained vertical fill keeps the three storey portals readable.
+        /// This rig is independent from the generic prop-light budget so its
+        /// fixtures never degrade to emissive-only decoration in a busy level.
+        /// </summary>
+        private void BuildClassicStairCoreLighting(Transform parent)
+        {
+            if (!buildLights || definition.classicStairCores == null || definition.classicStairCores.Count == 0)
+            {
+                return;
+            }
+
+            GameObject group = new GameObject("Classic Stair Core Lighting");
+            group.transform.SetParent(parent, false);
+
+            foreach (ClassicUStairCoreSpec core in definition.classicStairCores)
+            {
+                if (core == null)
+                {
+                    continue;
+                }
+
+                GameObject coreGroup = new GameObject($"{core.id} lighting");
+                coreGroup.transform.SetParent(group.transform, false);
+
+                float landingRun = core.flightRun + core.landingDepth * 0.5f;
+                float centerLateral = (core.LateralMin + core.LateralMax) * 0.5f;
+                float[] laneCenters = { 0f, core.LowerLaneOffset };
+
+                // Each solid landing underside is a real low ceiling for the
+                // flight below. A matching pair on the top ceiling completes
+                // the repeating three-storey rhythm.
+                foreach (float lane in laneCenters)
+                {
+                    AddClassicStairDownlight(
+                        coreGroup.transform,
+                        core.id,
+                        core.LocalToWorld(landingRun, lane),
+                        core.lowerLandingY - core.landingSlabThickness);
+                    AddClassicStairDownlight(
+                        coreGroup.transform,
+                        core.id,
+                        core.LocalToWorld(landingRun, lane),
+                        core.upperLandingY - core.landingSlabThickness);
+                    AddClassicStairDownlight(
+                        coreGroup.transform,
+                        core.id,
+                        core.LocalToWorld(core.flightRun * 0.52f, lane),
+                        core.enclosureTopY);
+                }
+
+                float sconceRun = core.flightRun * 0.48f;
+                Vector3 lateralAxis = ToHorizontalVector3(core.LateralAxis);
+                Vector3 runAxis = ToHorizontalVector3(core.RunAxis);
+                float lowerOuter = core.LateralMin;
+                float upperOuter = core.LateralMax;
+                const float aboveTread = 1.48f;
+                const float flightSample = 0.48f;
+
+                AddClassicStairSconce(
+                    coreGroup.transform, core,
+                    sconceRun, lowerOuter, lateralAxis,
+                    Mathf.Lerp(core.bottomY, core.lowerLandingY, flightSample) + aboveTread);
+                AddClassicStairSconce(
+                    coreGroup.transform, core,
+                    sconceRun, upperOuter, -lateralAxis,
+                    Mathf.Lerp(core.middleY, core.lowerLandingY, flightSample) + aboveTread);
+                AddClassicStairSconce(
+                    coreGroup.transform, core,
+                    sconceRun, lowerOuter, lateralAxis,
+                    Mathf.Lerp(core.middleY, core.upperLandingY, flightSample) + aboveTread);
+                AddClassicStairSconce(
+                    coreGroup.transform, core,
+                    sconceRun, upperOuter, -lateralAxis,
+                    Mathf.Lerp(core.topY, core.upperLandingY, flightSample) + aboveTread);
+
+                // Back-wall sconces make both U-turns obvious from either
+                // flight and brighten the deepest part of the room.
+                AddClassicStairSconce(
+                    coreGroup.transform, core,
+                    core.flightRun + core.landingDepth, centerLateral, -runAxis,
+                    core.lowerLandingY + 1.52f);
+                AddClassicStairSconce(
+                    coreGroup.transform, core,
+                    core.flightRun + core.landingDepth, centerLateral, -runAxis,
+                    core.upperLandingY + 1.52f);
+
+                Vector2 landingCenter = core.LocalToWorld(landingRun, centerLateral);
+                Color softWarm = Color.Lerp(WolfLevelContent.WarmLampColor, WolfLevelContent.CoolLampColor, 0.28f);
+                CreatePointLight(
+                    coreGroup.transform,
+                    $"{core.id} lower landing fill",
+                    new Vector3(landingCenter.x, core.lowerLandingY + 0.92f, landingCenter.y),
+                    softWarm,
+                    0.68f,
+                    4.8f * WorldScale,
+                    LightShadows.None);
+                CreatePointLight(
+                    coreGroup.transform,
+                    $"{core.id} upper landing fill",
+                    new Vector3(landingCenter.x, core.upperLandingY + 0.92f, landingCenter.y),
+                    softWarm,
+                    0.68f,
+                    4.8f * WorldScale,
+                    LightShadows.None);
+
+                Vector2 vestibuleCenter = core.LocalToWorld(-0.75f, centerLateral);
+                foreach (float floorY in new[] { core.bottomY, core.middleY, core.topY })
+                {
+                    CreatePointLight(
+                        coreGroup.transform,
+                        $"{core.id} vestibule fill {floorY:0.0}",
+                        new Vector3(vestibuleCenter.x, floorY + 1.42f, vestibuleCenter.y),
+                        softWarm,
+                        0.52f,
+                        4.0f * WorldScale,
+                        LightShadows.None);
+
+                    AddBrightStairCeilingWash(
+                        coreGroup.transform,
+                        $"{core.id} vestibule {floorY:0.0}",
+                        vestibuleCenter,
+                        floorY,
+                        CeilingYAt(new Vector3(vestibuleCenter.x, floorY + 0.01f, vestibuleCenter.y)),
+                        3.2f);
+                }
+
+                AddBrightStairCeilingWash(
+                    coreGroup.transform,
+                    $"{core.id} bottom flight",
+                    landingCenter,
+                    core.bottomY,
+                    core.lowerLandingY - core.landingSlabThickness,
+                    3.2f);
+                AddBrightStairCeilingWash(
+                    coreGroup.transform,
+                    $"{core.id} lower stack",
+                    landingCenter,
+                    core.lowerLandingY,
+                    core.upperLandingY - core.landingSlabThickness,
+                    3.2f);
+                AddBrightStairCeilingWash(
+                    coreGroup.transform,
+                    $"{core.id} upper stack",
+                    landingCenter,
+                    core.upperLandingY,
+                    core.enclosureTopY,
+                    3.2f);
+            }
+        }
+
+        /// <summary>
+        /// The pre-existing scissor stair room uses generic guarded flights,
+        /// so it does not belong to a classic core. Give that tall three-storey
+        /// room the same high-output ceiling washes and wall rhythm instead of
+        /// leaving it dependent on two budgeted prop lamps.
+        /// </summary>
+        private void BuildGuardedStairwellLighting(Transform parent)
+        {
+            if (!buildLights || definition.stairwells == null)
+            {
+                return;
+            }
+
+            var guarded = new List<StairwellSpec>();
+            foreach (StairwellSpec stairwell in definition.stairwells)
+            {
+                if (stairwell != null && stairwell.guardPitSides)
+                {
+                    guarded.Add(stairwell);
+                }
+            }
+
+            if (guarded.Count == 0)
+            {
+                return;
+            }
+
+            Rect bounds = guarded[0].opening;
+            var storeys = new List<float>();
+            foreach (StairwellSpec stairwell in guarded)
+            {
+                Rect o = stairwell.opening;
+                bounds = Rect.MinMaxRect(
+                    Mathf.Min(bounds.xMin, o.xMin),
+                    Mathf.Min(bounds.yMin, o.yMin),
+                    Mathf.Max(bounds.xMax, o.xMax),
+                    Mathf.Max(bounds.yMax, o.yMax));
+                AddDistinctHeight(storeys, stairwell.bottomY);
+                AddDistinctHeight(storeys, stairwell.topY);
+            }
+
+            GameObject group = new GameObject("Guarded Stairwell Lighting");
+            group.transform.SetParent(parent, false);
+
+            bool alongZ = guarded[0].alongZ;
+            Vector2 ceilingA = alongZ
+                ? new Vector2(bounds.center.x, bounds.yMin - 0.5f * Cell)
+                : new Vector2(bounds.xMin - 0.5f * Cell, bounds.center.y);
+            Vector2 ceilingB = alongZ
+                ? new Vector2(bounds.center.x, bounds.yMax - 0.5f * Cell)
+                : new Vector2(bounds.xMax - 0.5f * Cell, bounds.center.y);
+            Color roomFillColor = Color.Lerp(WolfLevelContent.WarmLampColor, Color.white, 0.30f);
+
+            foreach (float floorY in storeys)
+            {
+                float ceilingY = floorY + WolfMiniConstants.WallHeight;
+                AddBrightStairCeilingWash(
+                    group.transform,
+                    $"guarded stair A {floorY:0.0}",
+                    ceilingA,
+                    floorY,
+                    ceilingY,
+                    4.2f);
+                AddBrightStairCeilingWash(
+                    group.transform,
+                    $"guarded stair B {floorY:0.0}",
+                    ceilingB,
+                    floorY,
+                    ceilingY,
+                    4.2f);
+                CreatePointLight(
+                    group.transform,
+                    $"guarded stair room fill {floorY:0.0}",
+                    new Vector3(bounds.center.x, floorY + 1.55f, bounds.center.y),
+                    roomFillColor,
+                    4.0f,
+                    5.2f * WorldScale,
+                    LightShadows.None);
+            }
+
+            foreach (StairwellSpec stairwell in guarded)
+            {
+                Rect o = stairwell.opening;
+                bool lowSide = stairwell.alongZ
+                    ? o.center.x < bounds.center.x
+                    : o.center.y < bounds.center.y;
+                Vector3 inward = stairwell.alongZ
+                    ? (lowSide ? Vector3.right : Vector3.left)
+                    : (lowSide ? Vector3.forward : Vector3.back);
+                float lateral = stairwell.alongZ
+                    ? (lowSide ? o.xMin : o.xMax)
+                    : (lowSide ? o.yMin : o.yMax);
+                int sign = stairwell.descendSign >= 0 ? 1 : -1;
+
+                foreach (float fraction in new[] { 0.30f, 0.70f })
+                {
+                    float along = stairwell.alongZ
+                        ? Mathf.Lerp(o.yMin, o.yMax, fraction)
+                        : Mathf.Lerp(o.xMin, o.xMax, fraction);
+                    float surfaceY = sign > 0
+                        ? Mathf.Lerp(stairwell.topY, stairwell.bottomY, fraction)
+                        : Mathf.Lerp(stairwell.bottomY, stairwell.topY, fraction);
+                    Vector3 wallPoint = stairwell.alongZ
+                        ? new Vector3(lateral, surfaceY + 1.48f, along)
+                        : new Vector3(along, surfaceY + 1.48f, lateral);
+                    AddArchitecturalWallSconce(
+                        group.transform,
+                        wallPoint,
+                        inward,
+                        wallPoint.y,
+                        "Guarded stair sconce",
+                        true);
+                }
+            }
+        }
+
+        private static void AddDistinctHeight(List<float> heights, float value)
+        {
+            foreach (float height in heights)
+            {
+                if (Mathf.Abs(height - value) < 0.01f)
+                {
+                    return;
+                }
+            }
+
+            heights.Add(value);
+        }
+
+        private void AddClassicStairSconce(
+            Transform parent,
+            ClassicUStairCoreSpec core,
+            float run,
+            float lateral,
+            Vector3 inwardNormal,
+            float glowY)
+        {
+            Vector2 wall = core.LocalToWorld(run, lateral);
+            AddArchitecturalWallSconce(
+                parent,
+                new Vector3(wall.x, glowY, wall.y),
+                inwardNormal,
+                glowY,
+                $"Classic stair sconce {core.id}",
+                true);
+        }
+
+        private void AddClassicStairDownlight(Transform parent, string coreId, Vector2 at, float ceilingY)
+        {
+            string suffix = $"{coreId} {at.x:0.0},{at.y:0.0},{ceilingY:0.0}";
+            Material darkMetal = materialLibrary.LampCapMaterial != null
+                ? materialLibrary.LampCapMaterial
+                : materialLibrary.RailMaterial;
+            Material glow = materialLibrary.LampGlowMaterial != null
+                ? materialLibrary.LampGlowMaterial
+                : materialLibrary.LampWarmBulb;
+
+            CreateChandelierPart(
+                PrimitiveType.Cylinder,
+                $"Classic stair downlight ring {suffix}",
+                parent,
+                new Vector3(at.x, ceilingY - 0.030f * WorldScale, at.y),
+                new Vector3(0.22f, 0.020f, 0.22f) * WorldScale,
+                darkMetal,
+                false);
+            GameObject lens = CreateChandelierPart(
+                PrimitiveType.Cylinder,
+                $"Classic stair downlight lens {suffix}",
+                parent,
+                new Vector3(at.x, ceilingY - 0.060f * WorldScale, at.y),
+                new Vector3(0.13f, 0.014f, 0.13f) * WorldScale,
+                glow,
+                false);
+            TintEmissiveRenderer(lens.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.18f);
+
+            Renderer spill = CreateSurfaceReflectionQuad(
+                parent,
+                $"Classic stair downlight ceiling spill {suffix}",
+                new Vector3(at.x, ceilingY - 0.018f, at.y),
+                Vector3.down,
+                Vector3.forward,
+                materialLibrary.CeilingSpillWarmMaterial,
+                2.25f * WorldScale,
+                2.25f * WorldScale);
+            BoostOverlay(
+                spill,
+                new Color(1f, 0.82f, 0.58f, 0.28f),
+                new Color(0.18f, 0.09f, 0.026f, 1f));
+
+            if (TryFindSceneSurface(
+                new Vector3(at.x, ceilingY - 0.35f, at.y),
+                Vector3.down,
+                10f * WorldScale,
+                SurfaceTarget.Floor,
+                out RaycastHit floorHit))
+            {
+                Renderer pool = CreateBoundedFloorReflectionQuad(
+                    parent,
+                    $"Classic stair downlight floor reflection {suffix}",
+                    floorHit.point + floorHit.normal * 0.026f,
+                    floorHit.normal,
+                    materialLibrary.LampFloorReflectionWarmMaterial,
+                    1.45f * WorldScale,
+                    2.25f * WorldScale);
+                BoostOverlay(
+                    pool,
+                    new Color(1f, 0.78f, 0.46f, 0.42f),
+                    new Color(0.17f, 0.078f, 0.020f, 1f));
+            }
+
+            CreateSpotLight(
+                parent,
+                $"Classic stair downlight light {suffix}",
+                new Vector3(at.x, ceilingY - 0.17f * WorldScale, at.y),
+                Vector3.down,
+                WolfLevelContent.WarmLampColor,
+                2.85f,
+                5.2f * WorldScale,
+                70f,
+                LightShadows.None);
+            CreatePointLight(
+                parent,
+                $"Classic stair downlight bounce {suffix}",
+                new Vector3(at.x, ceilingY - 0.20f * WorldScale, at.y),
+                WolfLevelContent.WarmLampColor,
+                0.28f,
+                4.0f * WorldScale,
+                LightShadows.None);
+        }
+
+        private void AddBrightStairCeilingWash(
+            Transform parent,
+            string label,
+            Vector2 at,
+            float floorY,
+            float ceilingY,
+            float overlaySize)
+        {
+            float span = Mathf.Max(1.2f, ceilingY - floorY);
+            float upwardSourceY = Mathf.Min(ceilingY - 0.45f, floorY + 0.42f);
+            float omniY = Mathf.Lerp(floorY, ceilingY, 0.66f);
+            float range = Mathf.Max(5.2f, span + 1.0f);
+            Color brightWarm = Color.Lerp(WolfLevelContent.WarmLampColor, Color.white, 0.34f);
+
+            Renderer wash = CreateSurfaceReflectionQuad(
+                parent,
+                $"Bright stair ceiling wash {label}",
+                new Vector3(at.x, ceilingY - 0.018f, at.y),
+                Vector3.down,
+                Vector3.forward,
+                materialLibrary.CeilingSpillWarmMaterial,
+                overlaySize,
+                overlaySize);
+            BoostOverlay(
+                wash,
+                new Color(1f, 0.88f, 0.68f, 0.16f),
+                new Color(0.075f, 0.040f, 0.013f, 1f));
+
+            CreatePointLight(
+                parent,
+                $"Bright stair omni {label}",
+                new Vector3(at.x, omniY, at.y),
+                brightWarm,
+                5.0f,
+                range,
+                LightShadows.None);
+            CreateSpotLight(
+                parent,
+                $"Bright stair ceiling uplight {label}",
+                new Vector3(at.x, upwardSourceY, at.y),
+                Vector3.up,
+                brightWarm,
+                9.0f,
+                range,
+                88f,
+                LightShadows.None);
+        }
+
+        private static Vector3 ToHorizontalVector3(Vector2 value)
+        {
+            return new Vector3(value.x, 0f, value.y);
         }
 
         /// <summary>
@@ -2647,12 +4190,18 @@ namespace WolfMini.Level
                     }
 
                     placed.Add(hit.point);
-                    AddAtriumWallSconce(parent, hit.point, hit.normal, glowY);
+                    AddArchitecturalWallSconce(parent, hit.point, hit.normal, glowY, "Atrium sconce", false);
                 }
             }
         }
 
-        private void AddAtriumWallSconce(Transform parent, Vector3 wallPoint, Vector3 normal, float glowY)
+        private void AddArchitecturalWallSconce(
+            Transform parent,
+            Vector3 wallPoint,
+            Vector3 normal,
+            float glowY,
+            string fixturePrefix,
+            bool directional)
         {
             string suffix = $"{wallPoint.x:0},{wallPoint.z:0},{glowY:0}";
             Material darkMetal = materialLibrary.LampCapMaterial != null ? materialLibrary.LampCapMaterial : materialLibrary.RailMaterial;
@@ -2661,7 +4210,7 @@ namespace WolfMini.Level
 
             GameObject plate = CreateChandelierPart(
                 PrimitiveType.Cube,
-                $"Atrium sconce plate {suffix}",
+                $"{fixturePrefix} plate {suffix}",
                 parent,
                 At(0.04f, glowY),
                 new Vector3(0.28f, 0.72f, 0.08f),
@@ -2670,7 +4219,7 @@ namespace WolfMini.Level
             plate.transform.rotation = Quaternion.LookRotation(normal, Vector3.up);
             GameObject lampBody = CreateChandelierPart(
                 PrimitiveType.Cube,
-                $"Atrium sconce body {suffix}",
+                $"{fixturePrefix} body {suffix}",
                 parent,
                 At(0.13f, glowY),
                 new Vector3(0.20f, 0.48f, 0.12f),
@@ -2679,19 +4228,20 @@ namespace WolfMini.Level
             lampBody.transform.rotation = plate.transform.rotation;
             GameObject lampGlow = CreateChandelierPart(
                 PrimitiveType.Cube,
-                $"Atrium sconce glow {suffix}",
+                $"{fixturePrefix} glow {suffix}",
                 parent,
                 At(0.205f, glowY + 0.035f),
                 new Vector3(0.13f, 0.29f, 0.065f),
                 glow,
                 false);
             lampGlow.transform.rotation = plate.transform.rotation;
-            TintEmissiveRenderer(lampGlow.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.05f);
+            bool amber = !directional && InHall(wallPoint);
+            TintEmissiveRenderer(lampGlow.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, amber ? 3.6f : 1.05f);
 
             Material wash = materialLibrary.LampWallReflectionWarmMaterial;
             Renderer up = CreateSurfaceReflectionQuad(
                 parent,
-                $"Atrium sconce wall reflection up {suffix}",
+                $"{fixturePrefix} wall reflection up {suffix}",
                 At(0.02f, glowY + 0.72f),
                 normal,
                 Vector3.up,
@@ -2700,11 +4250,15 @@ namespace WolfMini.Level
                 1.55f);
             BoostOverlay(
                 up,
-                new Color(1f, 0.70f, 0.36f, 0.31f),
-                new Color(0.135f, 0.060f, 0.013f, 1f));
+                directional
+                    ? new Color(1f, 0.70f, 0.36f, 0.12f)
+                    : new Color(1f, 0.70f, 0.36f, 0.31f),
+                directional
+                    ? new Color(0.040f, 0.018f, 0.004f, 1f)
+                    : new Color(0.135f, 0.060f, 0.013f, 1f));
             Renderer down = CreateSurfaceReflectionQuad(
                 parent,
-                $"Atrium sconce wall reflection down {suffix}",
+                $"{fixturePrefix} wall reflection down {suffix}",
                 At(0.02f, glowY - 0.64f),
                 normal,
                 Vector3.up,
@@ -2713,14 +4267,18 @@ namespace WolfMini.Level
                 1.10f);
             BoostOverlay(
                 down,
-                new Color(1f, 0.68f, 0.34f, 0.25f),
-                new Color(0.090f, 0.040f, 0.009f, 1f));
+                directional
+                    ? new Color(1f, 0.68f, 0.34f, 0.09f)
+                    : new Color(1f, 0.68f, 0.34f, 0.25f),
+                directional
+                    ? new Color(0.028f, 0.012f, 0.003f, 1f)
+                    : new Color(0.090f, 0.040f, 0.009f, 1f));
 
             if (TryFindSceneSurface(At(0.34f, glowY - 0.45f), Vector3.down, 8f * WorldScale, SurfaceTarget.Floor, out RaycastHit floorHit))
             {
                 Renderer pool = CreateBoundedFloorReflectionQuad(
                     parent,
-                    $"Atrium sconce floor reflection {suffix}",
+                    $"{fixturePrefix} floor reflection {suffix}",
                     floorHit.point + floorHit.normal * 0.027f,
                     floorHit.normal,
                     materialLibrary.LampFloorReflectionWarmMaterial,
@@ -2728,18 +4286,47 @@ namespace WolfMini.Level
                     3.00f);
                 BoostOverlay(
                     pool,
-                    new Color(1f, 0.74f, 0.40f, 0.42f),
-                    new Color(0.17f, 0.076f, 0.018f, 1f));
+                    directional
+                        ? new Color(1f, 0.74f, 0.40f, 0.15f)
+                        : new Color(1f, 0.74f, 0.40f, 0.42f),
+                    directional
+                        ? new Color(0.050f, 0.022f, 0.005f, 1f)
+                        : new Color(0.17f, 0.076f, 0.018f, 1f));
             }
 
-            CreatePointLight(
-                parent,
-                $"Atrium sconce light {suffix}",
-                At(0.42f, glowY + 0.04f),
-                WolfLevelContent.WarmLampColor,
-                1.28f,
-                3.0f * WorldScale,
-                LightShadows.None);
+            if (directional)
+            {
+                Vector3 lightPosition = At(0.32f, glowY + 0.04f);
+                CreateSpotLight(
+                    parent,
+                    $"{fixturePrefix} light {suffix}",
+                    lightPosition,
+                    normal,
+                    WolfLevelContent.WarmLampColor,
+                    4.5f,
+                    4.2f * WorldScale,
+                    112f,
+                    LightShadows.None);
+                CreatePointLight(
+                    parent,
+                    $"{fixturePrefix} bounce {suffix}",
+                    lightPosition,
+                    WolfLevelContent.WarmLampColor,
+                    0.70f,
+                    2.8f * WorldScale,
+                    LightShadows.None);
+            }
+            else
+            {
+                CreatePointLight(
+                    parent,
+                    $"{fixturePrefix} light {suffix}",
+                    At(amber ? 0.64f : 0.42f, glowY + 0.04f),
+                    amber ? new Color(1f, 0.48f, 0.14f) : WolfLevelContent.WarmLampColor,
+                    amber ? 5.8f : 1.28f,
+                    (amber ? 2.25f : 3.0f) * WorldScale,
+                    LightShadows.None);
+            }
         }
 
         /// <summary>
@@ -3121,15 +4708,16 @@ namespace WolfMini.Level
         {
             // A coincident unshadowed component approximates first-bounce light
             // from the visible bulb without introducing a sourceless fill.
-            float primaryIntensity = warm ? 2.35f : 2.05f;
-            float bounceIntensity = warm ? 0.48f : 0.42f;
+            bool gallery = InHall(basePosition);
+            float primaryIntensity = gallery ? 0.78f : warm ? 2.35f : 2.05f;
+            float bounceIntensity = gallery ? 0.15f : warm ? 0.48f : 0.42f;
             Color color = warm
                 ? WolfLevelContent.WarmLampColor
                 : Color.Lerp(WolfLevelContent.CoolLampColor, WolfLevelContent.WarmLampColor, 0.62f);
             Vector3 anchor = new Vector3(basePosition.x, ceilingY - 0.16f * WorldScale, basePosition.z);
             Vector3 lightPosition = anchor - Vector3.up * 0.06f * WorldScale;
             Color lightColor = Color.Lerp(color, Color.white, 0.04f);
-            float lightRange = (warm ? 7.8f : 7.1f) * WorldScale;
+            float lightRange = (gallery ? 4.7f : warm ? 7.8f : 7.1f) * WorldScale;
             string suffix = $"{basePosition.x:0},{basePosition.z:0}";
 
             Light primary = CreatePointLight(
@@ -3211,7 +4799,7 @@ namespace WolfMini.Level
             CreateChandelierRod(anchor, "Chandelier drop rod", centerAt(hubY), centerAt(bowlY), 0.035f, metal);
             CreateChandelierPart(PrimitiveType.Cylinder, "Chandelier bowl dish", anchor, centerAt(bowlY), new Vector3(1.0f, 0.10f, 1.0f), darkMetal, false);
             GameObject bowlLens = CreateChandelierPart(PrimitiveType.Sphere, "Chandelier bowl lens", anchor, centerAt(bowlY - 0.10f), new Vector3(0.86f, 0.30f, 0.86f), glow, false);
-            TintEmissiveRenderer(bowlLens.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.35f);
+            TintEmissiveRenderer(bowlLens.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, opening == hall ? 5f : 1.35f);
 
             for (int i = 0; i < 8; i++)
             {
@@ -3259,14 +4847,29 @@ namespace WolfMini.Level
 
             Vector3 lightPosition = centerAt((upperRingY + lowerRingY) * 0.5f);
             Color lightColor = Color.Lerp(WolfLevelContent.WarmLampColor, Color.white, 0.08f);
-            float lightRange = 10.5f * WorldScale;
+            bool cinematic = opening == hall;
+            if (cinematic)
+            {
+                lightColor = new Color(1f, 0.54f, 0.17f);
+                Vector3 lens = centerAt(bowlY - 0.25f);
+                float height = lens.y - opening.bottomY;
+                CreateSpotLight(anchor, "Chandelier down beam", lens, new Vector3(-0.22f, -1f, 0.12f),
+                    lightColor, 27f, height * 2.0f, 79f, LightShadows.None);
+                if (Application.isPlaying && Camera.main != null &&
+                    Camera.main.TryGetComponent(out WolfCinematicPostProcess post))
+                {
+                    post.SetAtrium(lens, height, opening.opening.size);
+                    AddDust(anchor, lens, height, glow);
+                }
+            }
+            float lightRange = (cinematic ? 8.2f : 10.5f) * WorldScale;
 
             Light primary = CreatePointLight(
                 anchor,
                 $"Atrium chandelier light {center.x:0},{center.y:0}",
                 lightPosition,
                 lightColor,
-                2.75f,
+                cinematic ? 7f : 2.75f,
                 lightRange,
                 LightShadows.Soft);
             primary.shadowStrength = PrimaryShadowStrength;
@@ -3278,11 +4881,45 @@ namespace WolfMini.Level
             CreatePointLight(
                 anchor,
                 $"Atrium chandelier ceiling bounce {center.x:0},{center.y:0}",
-                lightPosition,
+                cinematic ? centerAt(ceilingY - 1.4f) : lightPosition,
                 lightColor,
-                1.30f,
-                lightRange,
+                cinematic ? 7.5f : 1.30f,
+                cinematic ? 10f : lightRange,
                 LightShadows.None);
+        }
+
+        private static void AddDust(Transform parent, Vector3 lens, float height, Material glow)
+        {
+            var dust = new GameObject("Chandelier motes");
+            dust.transform.SetParent(parent, true);
+            dust.transform.position = lens - Vector3.up * (height * 0.34f);
+            var ps = dust.AddComponent<ParticleSystem>();
+            ps.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            ps.useAutoRandomSeed = false;
+            ps.randomSeed = 17;
+            var main = ps.main;
+            main.prewarm = true;
+            main.maxParticles = 210;
+            main.startLifetime = 8f;
+            main.startSpeed = 0.025f;
+            main.startSize = new ParticleSystem.MinMaxCurve(0.009f, 0.034f);
+            main.gravityModifier = 0.001f;
+            var emission = ps.emission;
+            emission.rateOverTime = 25f;
+            var shape = ps.shape;
+            shape.shapeType = ParticleSystemShapeType.Sphere;
+            shape.radius = 1f;
+            shape.scale = new Vector3(1.65f, height * 0.30f, 1.65f);
+            var size = ps.sizeOverLifetime;
+            size.enabled = true;
+            size.size = new ParticleSystem.MinMaxCurve(1f, new AnimationCurve(
+                new Keyframe(0f, 0f), new Keyframe(0.35f, 1f), new Keyframe(1f, 0f)));
+            var renderer = dust.GetComponent<ParticleSystemRenderer>();
+            renderer.sharedMaterial = glow;
+            renderer.maxParticleSize = 0.004f;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            TintEmissiveRenderer(renderer, WolfLevelContent.WarmLampColor, 0.70f);
+            ps.Play();
         }
 
         private void CreateChandelierRing(Transform anchor, string name, Vector3 center, float radius, float height, float thickness, int segments, Material material)
@@ -3307,7 +4944,7 @@ namespace WolfMini.Level
                 Vector3 basePosition = ringTop + new Vector3(Mathf.Cos(angle) * radius, 0f, Mathf.Sin(angle) * radius);
                 CreateChandelierPart(PrimitiveType.Cylinder, $"{name} cup {i:00}", anchor, basePosition + Vector3.up * 0.05f, new Vector3(0.13f, 0.05f, 0.13f), cup, true);
                 GameObject candle = CreateChandelierPart(PrimitiveType.Cylinder, $"{name} candle {i:00}", anchor, basePosition + Vector3.up * (0.10f + tubeHeight * 0.5f), new Vector3(0.095f, tubeHeight * 0.5f, 0.095f), glow, false);
-                TintEmissiveRenderer(candle.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.55f);
+                TintEmissiveRenderer(candle.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, InHall(basePosition) ? 11f : 1.55f);
             }
         }
 

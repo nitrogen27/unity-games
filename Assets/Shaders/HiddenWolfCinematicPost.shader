@@ -110,6 +110,8 @@ Shader "Hidden/Wolf/CinematicPost"
             CGPROGRAM
             #pragma vertex vert
             #pragma fragment frag_composite
+            #pragma multi_compile_local __ WOLF_ATRIUM
+            #pragma target 3.0
             #include "UnityCG.cginc"
 
             sampler2D _MainTex;
@@ -168,6 +170,65 @@ Shader "Hidden/Wolf/CinematicPost"
                 return color;
             }
 
+            #ifdef WOLF_ATRIUM
+            UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+            float4 _Atrium; // world-space emitter, distance to floor
+            float4x4 _ViewToWorld;
+            float2 _Frustum;
+            float _HallBlend;
+
+            float EyeDepth(float2 uv)
+            {
+                return LinearEyeDepth(SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv));
+            }
+
+            // Opposite samples cancel the first-order gradient on flat surfaces.
+            // Reject distant discontinuities so the foreground rail doesn't halo.
+            float Contact(float2 uv, float2 offset, float z)
+            {
+                float2 d = z - float2(EyeDepth(uv + offset), EyeDepth(uv - offset));
+                float fade = saturate(1.0 - max(abs(d.x), abs(d.y)) * 1.65);
+                return saturate((d.x + d.y - 0.008) * 6.0) * fade;
+            }
+
+            float3 HallLight(float2 uv, float3 scene)
+            {
+                float2 ndc = uv * 2.0 - 1.0;
+                float3 ray = mul((float3x3)_ViewToWorld, float3(ndc * _Frustum, -1.0));
+                float z = EyeDepth(uv);
+                float2 r = 0.095 / (max(2.0, z) * _Frustum);
+                float ao = Contact(uv, float2(r.x, 0), z) + Contact(uv, float2(0, r.y), z)
+                         + Contact(uv, r * 0.39, z) + Contact(uv, r * float2(-0.39, 0.39), z);
+                float3 base = scene * float3(0.68, 0.74, 0.88) * (1.0 - ao * 0.12);
+
+                // Bound the integration to the light volume and the first visible surface.
+                float3 origin = _ViewToWorld._m03_m13_m23 - _Atrium.xyz;
+                float3 mid = origin + float3(0, _Atrium.w * 0.44, 0);
+                float len = length(ray);
+                ray /= len;
+                float nearest = -dot(mid, ray);
+                float span = sqrt(max(0.0, nearest * nearest - dot(mid, mid) + _Atrium.w * _Atrium.w * 0.55));
+                float start = max(0.0, nearest - span);
+                float end = min(z * len, nearest + span);
+                float scatter = 0.0;
+                if (end > start)
+                {
+                    float stepLength = (end - start) / 16.0;
+                    [unroll] for (int j = 0; j < 16; ++j)
+                    {
+                        float3 p = origin + ray * (start + (j + 0.5) * stepLength);
+                        float h = max(0.0, -p.y);
+                        p.xz -= float2(-0.22, 0.12) * h;
+                        float radius = 0.85 + h * 0.35;
+                        float falloff = exp2(-1.6 * dot(p.xz, p.xz) / (radius * radius));
+                        scatter += falloff * saturate(1.0 - p.y * 1.5) / (1.0 + h * h * 0.26);
+                    }
+                    scatter *= stepLength;
+                }
+                return lerp(scene, base + float3(0.30, 0.158, 0.049) * scatter, _HallBlend);
+            }
+            #endif
+
             float4 frag_composite(v2f i) : SV_Target
             {
                 float2 uv = i.uv;
@@ -179,7 +240,15 @@ Shader "Hidden/Wolf/CinematicPost"
                 localAverage += tex2D(_MainTex, uv - float2(localStep.x, 0.0)).rgb * 0.16;
                 localAverage += tex2D(_MainTex, uv + float2(0.0, localStep.y)).rgb * 0.16;
                 localAverage += tex2D(_MainTex, uv - float2(0.0, localStep.y)).rgb * 0.16;
+                #ifdef WOLF_ATRIUM
+                // Narrow HDR glints on rails must not imprint dark copies on
+                // the surrounding floor when applying the sharpening filter.
+                float3 detail = color - localAverage;
+                color += lerp(detail, clamp(detail, -0.035, 0.1), _HallBlend) * _LocalContrast;
+                color = HallLight(uv, max(color, 0.0));
+                #else
                 color += (color - localAverage) * _LocalContrast;
+                #endif
 
                 color += tex2D(_BloomTex, uv).rgb * _BloomIntensity;
                 color = GradeSplitTone(color * _Exposure);

@@ -49,6 +49,10 @@ namespace WolfMini.EditorTools
                 // lower flight's pit to the right, the upper flight's mouth to
                 // the left.
                 new Shot { name = "scissor_floor0_landing", position = new Vector3(134.0f, eye, 23.4f), yaw = 90f, pitch = 6f },
+                // Same entrance, turned toward the upper flight's far end:
+                // verifies that the stray head partition opposite the door is
+                // gone while the outer room wall remains intact.
+                new Shot { name = "scissor_floor0_door_diagonal", position = new Vector3(134.0f, eye, 23.4f), yaw = 60f, pitch = 6f },
                 // Bottom storey, at the lower flight's mouth looking up the
                 // stairs toward the middle floor.
                 new Shot { name = "scissor_lower_flight_up", position = new Vector3(149.8f, -storey + eye, 19.8f), yaw = 270f, pitch = -10f },

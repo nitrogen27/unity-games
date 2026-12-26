@@ -78,6 +78,12 @@ namespace WolfMini.EditorTools
             target.props.Clear();
             target.enemies.Clear();
             target.stairwells.Clear();
+            if (target.classicStairCores == null)
+            {
+                target.classicStairCores = new List<ClassicUStairCoreSpec>();
+            }
+
+            target.classicStairCores.Clear();
             if (target.floorOpenings == null)
             {
                 target.floorOpenings = new List<FloorOpeningSpec>();
@@ -209,8 +215,10 @@ namespace WolfMini.EditorTools
         /// to the top storey, so the T junction acts as the landing between
         /// them. A classic scissor stairwell in the widened room east of the
         /// corridor (see <see cref="PrepareScissorStairRoom"/>) links the same
-        /// storeys in one room. Authored here because the repo grid carries no
-        /// vertical data.
+        /// storeys in one room, and the next room south down the corridor
+        /// carries a classic two-flight stairwell with an intermediate
+        /// landing (see <see cref="AddClassicLandingStairwell"/>). Authored
+        /// here because the repo grid carries no vertical data.
         /// </summary>
         public static void AddStackedStoreysWithStairwells(WolfSectorLevelDefinition target)
         {
@@ -346,6 +354,124 @@ namespace WolfMini.EditorTools
                 topY = upperY,
                 bottomY = lowerY,
                 wallStyle = hallStyle
+            });
+
+            AddClassicLandingStairwell(target, corridorStyle, lowerY);
+            AddOppositeDoglegStairwell(target, corridorStyle, lowerY);
+        }
+
+        /// <summary>
+        /// Compact enclosed U-stair in the east room (cells x 37..41, z 9..13).
+        /// The original room remains a two-metre entrance vestibule; a masonry
+        /// facade then frames the upper portal on the door axis. Both flights,
+        /// the turn landing, the rectangular shaft cut and every enclosure wall
+        /// are derived from one local stair-core frame.
+        /// </summary>
+        private static void AddClassicLandingStairwell(WolfSectorLevelDefinition target, int wallStyle, float lowerY)
+        {
+            ClassicUStairCoreSpec core = AddClassicUStairCore(
+                target,
+                "S6_ClassicCore",
+                new Rect(37f * Cell, 9f * Cell, 4f * Cell, 4f * Cell),
+                new Vector2(37f * Cell + 2f, 11.5f * Cell),
+                1,
+                wallStyle,
+                lowerY);
+            AddClassicCoreLighting(target, core, new Vector3(37f * Cell + 1f, lowerY, 11.5f * Cell));
+        }
+
+        /// <summary>
+        /// Exact mirrored copy of the enclosed east stair core in the west
+        /// room (cells x 28..32, z 9..13). Mirroring changes only the run axis;
+        /// comfort dimensions, portals, landing and structural thicknesses stay
+        /// identical.
+        /// </summary>
+        private static void AddOppositeDoglegStairwell(WolfSectorLevelDefinition target, int wallStyle, float lowerY)
+        {
+            ClassicUStairCoreSpec core = AddClassicUStairCore(
+                target,
+                "S5_ClassicCore",
+                new Rect(28f * Cell, 9f * Cell, 4f * Cell, 4f * Cell),
+                new Vector2(32f * Cell - 2f, 11.5f * Cell),
+                -1,
+                wallStyle,
+                lowerY);
+            AddClassicCoreLighting(target, core, new Vector3(32f * Cell - 1f, lowerY, 11.5f * Cell));
+        }
+
+        private static ClassicUStairCoreSpec AddClassicUStairCore(
+            WolfSectorLevelDefinition target,
+            string id,
+            Rect roomArea,
+            Vector2 origin,
+            int runSign,
+            int wallStyle,
+            float lowerY)
+        {
+            var core = new ClassicUStairCoreSpec
+            {
+                id = id,
+                roomArea = roomArea,
+                origin = origin,
+                alongZ = false,
+                runSign = runSign,
+                lowerLaneSign = -1,
+                bottomY = lowerY,
+                lowerLandingY = lowerY * 0.5f,
+                middleY = 0f,
+                upperLandingY = -lowerY * 0.5f,
+                topY = -lowerY,
+                enclosureTopY = -lowerY + WolfMiniConstants.WallHeight,
+                // One complete authored grid module per flight. The room has
+                // enough unused width for two generous lanes without moving
+                // its outer walls into the neighbouring corridor/rooms.
+                flightWidth = Cell,
+                dividerThickness = 0.36f,
+                flightRun = 7.2f,
+                landingDepth = Cell,
+                wallThickness = 0.36f,
+                landingSlabThickness = 0.30f,
+                portalHeight = WolfMiniConstants.DoorHeight,
+                stepCount = 8,
+                wallStyle = wallStyle,
+                treadUvScale = 4f
+            };
+            target.classicStairCores.Add(core);
+            return core;
+        }
+
+        private static void AddClassicCoreLighting(
+            WolfSectorLevelDefinition target,
+            ClassicUStairCoreSpec core,
+            Vector3 lowerVestibuleLamp)
+        {
+            float landingCenterRun = core.flightRun + core.landingDepth * 0.5f;
+            float landingCenterLateral = (core.LateralMin + core.LateralMax) * 0.5f;
+            Vector2 landingCenter = core.LocalToWorld(landingCenterRun, landingCenterLateral);
+            target.props.Add(new LevelPropSpec
+            {
+                position = new Vector3(landingCenter.x, core.middleY, landingCenter.y),
+                typeIndex = WolfLevelContent.CeilLightTypeIndex
+            });
+            target.props.Add(new LevelPropSpec
+            {
+                position = new Vector3(lowerVestibuleLamp.x, core.middleY, lowerVestibuleLamp.z),
+                typeIndex = WolfLevelContent.CeilLightTypeIndex
+            });
+            target.props.Add(new LevelPropSpec
+            {
+                position = lowerVestibuleLamp,
+                typeIndex = WolfLevelContent.CeilLightTypeIndex
+            });
+            target.props.Add(new LevelPropSpec
+            {
+                position = new Vector3(landingCenter.x, core.topY, landingCenter.y),
+                typeIndex = WolfLevelContent.CeilLightTypeIndex
+            });
+            target.props.Add(new LevelPropSpec
+            {
+                position = new Vector3(lowerVestibuleLamp.x, core.topY, lowerVestibuleLamp.z),
+                typeIndex = WolfLevelContent.CeilLightTypeIndex
             });
         }
 

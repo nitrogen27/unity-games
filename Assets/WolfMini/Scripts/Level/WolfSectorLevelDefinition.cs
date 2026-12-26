@@ -20,6 +20,7 @@ namespace WolfMini.Level
         public List<WallSegmentSpec> walls = new List<WallSegmentSpec>();
         public List<DoorwaySpec> doorways = new List<DoorwaySpec>();
         public List<StairwellSpec> stairwells = new List<StairwellSpec>();
+        public List<ClassicUStairCoreSpec> classicStairCores = new List<ClassicUStairCoreSpec>();
         public List<FloorOpeningSpec> floorOpenings = new List<FloorOpeningSpec>();
         public List<LevelPropSpec> props = new List<LevelPropSpec>();
         public List<LevelEnemySpec> enemies = new List<LevelEnemySpec>();
@@ -146,6 +147,53 @@ namespace WolfMini.Level
                     if (opening.bottomY >= opening.topY)
                     {
                         errors.Add($"Floor opening at index {i} must span upward: bottomY must lie below topY.");
+                    }
+                }
+            }
+
+            if (classicStairCores != null)
+            {
+                for (int i = 0; i < classicStairCores.Count; i++)
+                {
+                    ClassicUStairCoreSpec core = classicStairCores[i];
+                    if (core == null)
+                    {
+                        continue;
+                    }
+
+                    if (core.bottomY >= core.lowerLandingY ||
+                        core.lowerLandingY >= core.middleY ||
+                        core.middleY >= core.upperLandingY ||
+                        core.upperLandingY >= core.topY)
+                    {
+                        errors.Add($"Classic stair core at index {i} needs bottom < lower landing < middle < upper landing < top.");
+                    }
+
+                    if (core.flightWidth <= 0f || core.flightRun <= 0f || core.landingDepth <= 0f ||
+                        core.dividerThickness <= 0f || core.wallThickness <= 0f || core.landingSlabThickness <= 0f)
+                    {
+                        errors.Add($"Classic stair core at index {i} must have positive flight, landing, divider, wall and slab dimensions.");
+                    }
+
+                    if (core.stepCount < 2 || core.portalHeight <= 0f || core.enclosureTopY <= core.topY)
+                    {
+                        errors.Add($"Classic stair core at index {i} has invalid steps, portal height or enclosure top.");
+                    }
+
+                    if (core.roomArea.width <= 0f || core.roomArea.height <= 0f ||
+                        !core.roomArea.Overlaps(core.ShaftOpening))
+                    {
+                        errors.Add($"Classic stair core at index {i} must overlap a positive room area.");
+                    }
+
+                    const float stairRoomEpsilon = 0.001f;
+                    Rect shaft = core.ShaftOpening;
+                    if (shaft.xMin < core.roomArea.xMin - stairRoomEpsilon ||
+                        shaft.xMax > core.roomArea.xMax + stairRoomEpsilon ||
+                        shaft.yMin < core.roomArea.yMin - stairRoomEpsilon ||
+                        shaft.yMax > core.roomArea.yMax + stairRoomEpsilon)
+                    {
+                        errors.Add($"Classic stair core at index {i} must fit completely inside its room area.");
                     }
                 }
             }
@@ -307,6 +355,94 @@ namespace WolfMini.Level
 
         /// <summary>How many times smaller the floor tiles on the steps are than on the room floor.</summary>
         public float treadUvScale = 4f;
+    }
+
+    /// <summary>
+    /// A self-contained enclosed U-shaped stair core. All dimensions share one
+    /// local frame, so flights, landing, shaft cut, masonry enclosure and the
+    /// three storey portals meet on exact common boundaries instead of being
+    /// assembled from overlapping generic openings.
+    /// </summary>
+    [Serializable]
+    public sealed class ClassicUStairCoreSpec
+    {
+        public string id = "Classic U Stair";
+
+        /// <summary>The original room footprint; the front masonry facade spans its full lateral width.</summary>
+        public Rect roomArea;
+
+        /// <summary>Upper-flight center at its top edge, just inside the front facade.</summary>
+        public Vector2 origin;
+
+        public bool alongZ;
+        public int runSign = 1;
+
+        /// <summary>Side of the upper lane occupied by the lower lane in local lateral coordinates.</summary>
+        public int lowerLaneSign = -1;
+
+        public float bottomY = -4.65f;
+        public float lowerLandingY = -2.325f;
+        public float middleY;
+        public float upperLandingY = 2.325f;
+        public float topY = 4.65f;
+        public float enclosureTopY = 8.85f;
+
+        public float flightWidth = 3.6f;
+        public float dividerThickness = 0.36f;
+        public float flightRun = 7.2f;
+        public float landingDepth = 3.6f;
+        public float wallThickness = 0.36f;
+        public float landingSlabThickness = 0.30f;
+        public float portalHeight = 3.6f;
+        public int stepCount = 8;
+        public int wallStyle = 1;
+        public float treadUvScale = 4f;
+
+        public Vector2 RunAxis => alongZ
+            ? new Vector2(0f, runSign >= 0 ? 1f : -1f)
+            : new Vector2(runSign >= 0 ? 1f : -1f, 0f);
+
+        public Vector2 LateralAxis => alongZ ? Vector2.right : Vector2.up;
+
+        public float LowerLaneOffset => (lowerLaneSign >= 0 ? 1f : -1f) * (flightWidth + dividerThickness);
+
+        public float LateralMin => Mathf.Min(-flightWidth * 0.5f, LowerLaneOffset - flightWidth * 0.5f);
+        public float LateralMax => Mathf.Max(flightWidth * 0.5f, LowerLaneOffset + flightWidth * 0.5f);
+
+        public Vector2 LocalToWorld(float run, float lateral)
+        {
+            return origin + RunAxis * run + LateralAxis * lateral;
+        }
+
+        public Rect UpperFlight => LocalRect(0f, flightRun, -flightWidth * 0.5f, flightWidth * 0.5f);
+        public Rect LowerFlight => LocalRect(0f, flightRun, LowerLaneOffset - flightWidth * 0.5f, LowerLaneOffset + flightWidth * 0.5f);
+        public Rect LandingArea => LocalRect(flightRun, flightRun + landingDepth, LateralMin, LateralMax);
+        public Rect ShaftOpening => LocalRect(0f, flightRun + landingDepth, LateralMin, LateralMax);
+
+        public Rect LocalRect(float runMin, float runMax, float lateralMin, float lateralMax)
+        {
+            Vector2 a = LocalToWorld(runMin, lateralMin);
+            Vector2 b = LocalToWorld(runMin, lateralMax);
+            Vector2 c = LocalToWorld(runMax, lateralMin);
+            Vector2 d = LocalToWorld(runMax, lateralMax);
+            return Rect.MinMaxRect(
+                Mathf.Min(a.x, b.x, c.x, d.x),
+                Mathf.Min(a.y, b.y, c.y, d.y),
+                Mathf.Max(a.x, b.x, c.x, d.x),
+                Mathf.Max(a.y, b.y, c.y, d.y));
+        }
+    }
+
+    /// <summary>A closed rectangular wall prism following a world-space XZ segment.</summary>
+    [Serializable]
+    public sealed class WallBoxSpec
+    {
+        public Vector2 start;
+        public Vector2 end;
+        public float baseY;
+        public float height = 2f;
+        public float thickness = 0.28f;
+        public int style = 1;
     }
 
     /// <summary>

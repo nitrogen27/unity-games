@@ -10502,6 +10502,61 @@ MonoBehaviour:
     guardPitSides: 1
     wallThickness: 0.45
     treadUvScale: 4
+  classicStairCores:
+  - id: S6_ClassicCore
+    roomArea:
+      serializedVersion: 2
+      x: 133.2
+      y: 32.399998
+      width: 14.4
+      height: 14.4
+    origin: {x: 135.2, y: 41.399998}
+    alongZ: 0
+    runSign: 1
+    lowerLaneSign: -1
+    bottomY: -4.6499996
+    lowerLandingY: -2.3249998
+    middleY: 0
+    upperLandingY: 2.3249998
+    topY: 4.6499996
+    enclosureTopY: 8.849999
+    flightWidth: 3.6
+    dividerThickness: 0.36
+    flightRun: 7.2
+    landingDepth: 3.6
+    wallThickness: 0.36
+    landingSlabThickness: 0.3
+    portalHeight: 3.6
+    stepCount: 8
+    wallStyle: 8
+    treadUvScale: 4
+  - id: S5_ClassicCore
+    roomArea:
+      serializedVersion: 2
+      x: 100.799995
+      y: 32.399998
+      width: 14.4
+      height: 14.4
+    origin: {x: 113.2, y: 41.399998}
+    alongZ: 0
+    runSign: -1
+    lowerLaneSign: -1
+    bottomY: -4.6499996
+    lowerLandingY: -2.3249998
+    middleY: 0
+    upperLandingY: 2.3249998
+    topY: 4.6499996
+    enclosureTopY: 8.849999
+    flightWidth: 3.6
+    dividerThickness: 0.36
+    flightRun: 7.2
+    landingDepth: 3.6
+    wallThickness: 0.36
+    landingSlabThickness: 0.3
+    portalHeight: 3.6
+    stepCount: 8
+    wallStyle: 8
+    treadUvScale: 4
   floorOpenings:
   - opening:
       serializedVersion: 2
@@ -11618,6 +11673,36 @@ MonoBehaviour:
     typeIndex: 14
     typeName: 
   - position: {x: 145.8, y: 4.6499996, z: 23.4}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 144.2, y: 0, z: 39.42}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 134.2, y: 0, z: 41.399998}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 134.2, y: -4.6499996, z: 41.399998}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 144.2, y: 4.6499996, z: 39.42}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 134.2, y: 4.6499996, z: 41.399998}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 104.2, y: 0, z: 39.42}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 114.2, y: 0, z: 41.399998}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 114.2, y: -4.6499996, z: 41.399998}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 104.2, y: 4.6499996, z: 39.42}
+    typeIndex: 14
+    typeName: 
+  - position: {x: 114.2, y: 4.6499996, z: 41.399998}
     typeIndex: 14
     typeName: 
   enemies:

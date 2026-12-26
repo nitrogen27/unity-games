@@ -144,18 +144,28 @@ namespace HelloWorldRoom.Editor.Tests
 
             Assert.That(sector.TryValidate(out List<string> errors), Is.True, string.Join("\n", errors));
 
-            // Five ways between the storeys: down in the corridor's west arm,
-            // up in its east arm, back up in the big south hall, and the
-            // scissor pair in the stair room east of the corridor.
+            // Five legacy straight flights remain. The two compact U-stairs
+            // are now independent unified cores, not four generic stairwells.
             Assert.That(sector.stairwells, Has.Count.EqualTo(5));
 
             // The whole floor is duplicated twice: same rooms, walls, doors
-            // and content one storey below and one above.
+            // and content one storey below and one above. The two enclosed
+            // stair cores add their own structural geometry and ten lamps,
+            // without pretending either intermediate landing is a room sector.
             Assert.That(sector.sectors, Has.Count.EqualTo(sectors * 3));
             Assert.That(sector.walls, Has.Count.EqualTo(walls * 3));
             Assert.That(sector.doorways, Has.Count.EqualTo(doorways * 3));
-            Assert.That(sector.props, Has.Count.EqualTo(props * 3));
+            Assert.That(sector.props, Has.Count.EqualTo(props * 3 + 10));
             Assert.That(sector.enemies, Has.Count.EqualTo(enemies * 3));
+            Assert.That(sector.classicStairCores, Has.Count.EqualTo(2));
+            foreach (ClassicUStairCoreSpec core in sector.classicStairCores)
+            {
+                Assert.That(core.stepCount, Is.EqualTo(8));
+                Assert.That(core.flightWidth, Is.EqualTo(WolfMiniConstants.CellSize).Within(0.001f));
+                Assert.That(core.wallThickness, Is.EqualTo(0.36f).Within(0.001f));
+                Assert.That(core.ShaftOpening.width, Is.GreaterThan(0f));
+                Assert.That(core.ShaftOpening.height, Is.GreaterThan(0f));
+            }
 
             // Storeys are separated by a slab so nothing of a storey touches
             // the floor plane of the one above.
@@ -202,10 +212,12 @@ namespace HelloWorldRoom.Editor.Tests
 
             foreach (StairwellSpec stairwell in sector.stairwells)
             {
-                Assert.That(stairwell.topY - stairwell.bottomY, Is.EqualTo(storey).Within(0.001f));
+                // The remaining generic flights each span one complete storey.
+                float span = stairwell.topY - stairwell.bottomY;
+                Assert.That(span, Is.EqualTo(storey).Within(0.001f));
 
                 // Steps stay climbable for the character controller, both ways.
-                float riser = (stairwell.topY - stairwell.bottomY) / stairwell.stepCount;
+                float riser = span / stairwell.stepCount;
                 Assert.That(riser, Is.LessThanOrEqualTo(WolfMiniConstants.PlayerStepOffset));
             }
 
@@ -267,6 +279,8 @@ namespace HelloWorldRoom.Editor.Tests
 
             // The hall atrium spans all three storeys: one void from the top
             // hall floor down, with only the lower hall floor intact under it.
+            // U-stair shafts are owned by their cores, so the only generic
+            // floor opening is still the big south-hall atrium.
             Assert.That(sector.floorOpenings, Has.Count.EqualTo(1));
             Assert.That(sector.floorOpenings[0].topY, Is.EqualTo(storey).Within(0.001f));
             Assert.That(sector.floorOpenings[0].bottomY, Is.EqualTo(-storey).Within(0.001f));
@@ -329,6 +343,242 @@ namespace HelloWorldRoom.Editor.Tests
             Assert.That(sector.props[props].typeIndex, Is.EqualTo(WolfLevelContent.CeilLightTypeIndex));
             Assert.That(sector.props[props + 1].typeIndex, Is.EqualTo(WolfLevelContent.CeilLightTypeIndex));
             Assert.That(sector.TryValidate(out List<string> errors), Is.True, string.Join("\n", errors));
+        }
+
+        [Test]
+        public void GuardedUpperFlightOmitsWallOppositeEntranceDoor()
+        {
+            GameObject root = BuildConvertedSector();
+            try
+            {
+                MeshFilter geometry = FindDescendant(root.transform, "Level Geometry")?.GetComponent<MeshFilter>();
+                Assert.That(geometry, Is.Not.Null);
+
+                float cell = WolfMiniConstants.CellSize;
+                float storey = WolfMiniConstants.WallHeight + WolfMiniConstants.FloorSlabThickness;
+                StairwellSpec lowerFlight = sector.stairwells[3];
+                StairwellSpec upperFlight = sector.stairwells[4];
+
+                // The lower flight keeps its west head enclosure below the
+                // middle floor. Only the upper flight's east head wall — the
+                // partition visible directly opposite the door — is omitted.
+                Assert.That(
+                    HasVerticalQuad(
+                        geometry.sharedMesh,
+                        lowerFlight.opening.xMin - lowerFlight.wallThickness,
+                        lowerFlight.opening.yMin - lowerFlight.wallThickness,
+                        lowerFlight.opening.yMax + lowerFlight.wallThickness,
+                        -storey,
+                        0f),
+                    Is.True);
+                Assert.That(
+                    HasVerticalQuad(
+                        geometry.sharedMesh,
+                        upperFlight.opening.xMax + upperFlight.wallThickness,
+                        upperFlight.opening.yMin - upperFlight.wallThickness,
+                        upperFlight.opening.yMax + upperFlight.wallThickness,
+                        0f,
+                        storey),
+                    Is.False);
+                Assert.That(
+                    HasVerticalZQuad(
+                        geometry.sharedMesh,
+                        upperFlight.opening.yMin,
+                        upperFlight.opening.xMin,
+                        upperFlight.opening.xMax,
+                        0f,
+                        storey),
+                    Is.False);
+                Assert.That(
+                    HasVerticalZQuad(
+                        geometry.sharedMesh,
+                        upperFlight.opening.yMin - upperFlight.wallThickness,
+                        upperFlight.opening.xMin,
+                        upperFlight.opening.xMax,
+                        0f,
+                        storey),
+                    Is.False);
+
+                Assert.That(upperFlight.opening.xMax, Is.EqualTo(41 * cell).Within(0.001f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        [Test]
+        public void EastClassicCoreUsesCompactComfortableUnifiedGeometry()
+        {
+            float cell = WolfMiniConstants.CellSize;
+            float storey = WolfMiniConstants.WallHeight + WolfMiniConstants.FloorSlabThickness;
+            float lowerLandingY = -storey * 0.5f;
+            float upperLandingY = storey * 0.5f;
+
+            WolfSectorLevelConverter.AddStackedStoreysWithStairwells(sector);
+
+            Assert.That(sector.TryValidate(out List<string> errors), Is.True, string.Join("\n", errors));
+
+            ClassicUStairCoreSpec core = sector.classicStairCores[0];
+            Assert.That(core.id, Is.EqualTo("S6_ClassicCore"));
+            Assert.That(core.roomArea, Is.EqualTo(new Rect(37f * cell, 9f * cell, 4f * cell, 4f * cell)));
+            Assert.That(core.origin, Is.EqualTo(new Vector2(37f * cell + 2f, 11.5f * cell)));
+            Assert.That(core.runSign, Is.EqualTo(1));
+            Assert.That(core.bottomY, Is.EqualTo(-storey).Within(0.001f));
+            Assert.That(core.lowerLandingY, Is.EqualTo(lowerLandingY).Within(0.001f));
+            Assert.That(core.middleY, Is.EqualTo(0f).Within(0.001f));
+            Assert.That(core.upperLandingY, Is.EqualTo(upperLandingY).Within(0.001f));
+            Assert.That(core.topY, Is.EqualTo(storey).Within(0.001f));
+            Assert.That(core.flightWidth, Is.EqualTo(cell).Within(0.001f));
+            Assert.That(core.flightRun, Is.EqualTo(7.2f).Within(0.001f));
+            Assert.That(core.landingDepth, Is.EqualTo(cell).Within(0.001f));
+            Assert.That(core.flightRun / core.stepCount, Is.EqualTo(0.9f).Within(0.001f));
+            Assert.That(core.stepCount, Is.EqualTo(8));
+            foreach (float span in new[]
+            {
+                core.lowerLandingY - core.bottomY,
+                core.middleY - core.lowerLandingY,
+                core.upperLandingY - core.middleY,
+                core.topY - core.upperLandingY
+            })
+            {
+                Assert.That(span / core.stepCount, Is.EqualTo(0.290625f).Within(0.001f));
+            }
+
+            AssertRect(core.UpperFlight, Rect.MinMaxRect(135.2f, 39.6f, 142.4f, 43.2f));
+            AssertRect(core.LowerFlight, Rect.MinMaxRect(135.2f, 35.64f, 142.4f, 39.24f));
+            AssertRect(core.LandingArea, Rect.MinMaxRect(142.4f, 35.64f, 146.0f, 43.2f));
+            AssertRect(core.ShaftOpening, Rect.MinMaxRect(135.2f, 35.64f, 146.0f, 43.2f));
+
+            // The door and upper portal share an axis; the vestibule leaves a
+            // short two-metre approach before the first tread.
+            Assert.That(core.UpperFlight.center.y, Is.EqualTo(11.5f * cell).Within(0.001f));
+            Assert.That(core.origin.x - core.roomArea.xMin, Is.EqualTo(2f).Within(0.001f));
+            Assert.That(core.roomArea.xMax - core.ShaftOpening.xMax, Is.GreaterThan(1.5f));
+            Assert.That(core.ShaftOpening.yMin - core.roomArea.yMin, Is.GreaterThan(3f));
+            Assert.That(core.roomArea.yMax - core.ShaftOpening.yMax, Is.GreaterThan(3f));
+            Assert.That(core.enclosureTopY - core.topY,
+                Is.GreaterThan(WolfMiniConstants.PlayerHeight + 0.3f));
+            Assert.That(sector.floorOpenings, Has.Count.EqualTo(1));
+        }
+
+        [Test]
+        public void WestClassicCoreIsAnExactMirrorOfTheEastCore()
+        {
+            float cell = WolfMiniConstants.CellSize;
+            float storey = WolfMiniConstants.WallHeight + WolfMiniConstants.FloorSlabThickness;
+
+            WolfSectorLevelConverter.AddStackedStoreysWithStairwells(sector);
+
+            Assert.That(sector.TryValidate(out List<string> errors), Is.True, string.Join("\n", errors));
+
+            ClassicUStairCoreSpec east = sector.classicStairCores[0];
+            ClassicUStairCoreSpec west = sector.classicStairCores[1];
+            Assert.That(west.id, Is.EqualTo("S5_ClassicCore"));
+            Assert.That(west.roomArea, Is.EqualTo(new Rect(28f * cell, 9f * cell, 4f * cell, 4f * cell)));
+            Assert.That(west.origin, Is.EqualTo(new Vector2(32f * cell - 2f, 11.5f * cell)));
+            Assert.That(west.runSign, Is.EqualTo(-1));
+            AssertRect(west.UpperFlight, Rect.MinMaxRect(106.0f, 39.6f, 113.2f, 43.2f));
+            AssertRect(west.LowerFlight, Rect.MinMaxRect(106.0f, 35.64f, 113.2f, 39.24f));
+            AssertRect(west.LandingArea, Rect.MinMaxRect(102.4f, 35.64f, 106.0f, 43.2f));
+            AssertRect(west.ShaftOpening, Rect.MinMaxRect(102.4f, 35.64f, 113.2f, 43.2f));
+            Assert.That(west.flightWidth, Is.EqualTo(east.flightWidth));
+            Assert.That(west.flightRun, Is.EqualTo(east.flightRun));
+            Assert.That(west.landingDepth, Is.EqualTo(east.landingDepth));
+            Assert.That(west.stepCount, Is.EqualTo(east.stepCount));
+            Assert.That(west.origin.x + east.origin.x, Is.EqualTo(69f * cell).Within(0.001f));
+
+            int lightStart = sector.props.Count - 10;
+            AssertVector3(sector.props[lightStart].position, new Vector3(144.2f, 0f, 39.42f));
+            AssertVector3(sector.props[lightStart + 1].position, new Vector3(134.2f, 0f, 41.4f));
+            AssertVector3(sector.props[lightStart + 2].position, new Vector3(134.2f, -storey, 41.4f));
+            AssertVector3(sector.props[lightStart + 3].position, new Vector3(144.2f, storey, 39.42f));
+            AssertVector3(sector.props[lightStart + 4].position, new Vector3(134.2f, storey, 41.4f));
+            AssertVector3(sector.props[lightStart + 5].position, new Vector3(104.2f, 0f, 39.42f));
+            AssertVector3(sector.props[lightStart + 6].position, new Vector3(114.2f, 0f, 41.4f));
+            AssertVector3(sector.props[lightStart + 7].position, new Vector3(114.2f, -storey, 41.4f));
+            AssertVector3(sector.props[lightStart + 8].position, new Vector3(104.2f, storey, 39.42f));
+            AssertVector3(sector.props[lightStart + 9].position, new Vector3(114.2f, storey, 41.4f));
+        }
+
+        [Test]
+        public void ClassicCoreBuildsTwoSlabsClosedWallsAndNoRoomPerimeterRails()
+        {
+            GameObject root = BuildConvertedSector();
+            try
+            {
+                MeshFilter geometry = FindDescendant(root.transform, "Level Geometry")?.GetComponent<MeshFilter>();
+                Assert.That(geometry, Is.Not.Null);
+
+                float storey = WolfMiniConstants.WallHeight + WolfMiniConstants.FloorSlabThickness;
+                float lowerLandingY = -storey * 0.5f;
+                float upperLandingY = storey * 0.5f;
+
+                // Both full-cell 3.6 m turn landings have closed undersides.
+                Assert.That(
+                    HasHorizontalQuad(geometry.sharedMesh, lowerLandingY, 142.4f, 146.0f, 35.64f, 43.2f),
+                    Is.True);
+                Assert.That(
+                    HasHorizontalQuad(geometry.sharedMesh, lowerLandingY - 0.30f, 142.4f, 146.0f, 35.64f, 43.2f),
+                    Is.True);
+                Assert.That(
+                    HasHorizontalQuad(geometry.sharedMesh, upperLandingY, 142.4f, 146.0f, 35.64f, 43.2f),
+                    Is.True);
+                Assert.That(
+                    HasHorizontalQuad(geometry.sharedMesh, upperLandingY - 0.30f, 142.4f, 146.0f, 35.64f, 43.2f),
+                    Is.True);
+
+                // The southern outer wall has a real 36 cm top cap and joins
+                // the facade and back wall as one closed masonry core.
+                Assert.That(
+                    HasHorizontalQuad(
+                        geometry.sharedMesh,
+                        storey + WolfMiniConstants.WallHeight,
+                        135.02f,
+                        146.18f,
+                        35.28f,
+                        35.64f),
+                    Is.True);
+
+                // First tread uses a generous 0.90 m going and is flush with
+                // the upper floor at the portal.
+                Assert.That(
+                    HasHorizontalQuad(geometry.sharedMesh, 0f, 135.2f, 136.1f, 39.6f, 43.2f),
+                    Is.True);
+                Assert.That(
+                    HasHorizontalQuad(geometry.sharedMesh, storey, 135.2f, 136.1f, 39.6f, 43.2f),
+                    Is.True);
+
+                // Landing lamps attach to real stair-core surfaces instead of
+                // the removed middle-storey ceiling. The lower lamp hangs
+                // under the upper turn slab; the other stays at the top ceiling.
+                var landingLampCapYs = new List<float>();
+                foreach (Transform child in root.GetComponentsInChildren<Transform>(true))
+                {
+                    if (child.name == "ceilLight cap 144,39")
+                    {
+                        landingLampCapYs.Add(child.position.y);
+                    }
+                }
+
+                landingLampCapYs.Sort();
+                Assert.That(landingLampCapYs, Has.Count.EqualTo(2));
+                Assert.That(
+                    landingLampCapYs[0],
+                    Is.EqualTo(upperLandingY - 0.30f - 0.05f * WolfMiniConstants.WorldScale).Within(0.001f));
+                Assert.That(
+                    landingLampCapYs[1],
+                    Is.EqualTo(storey + WolfMiniConstants.WallHeight - 0.05f * WolfMiniConstants.WorldScale).Within(0.001f));
+
+                // The core is not registered as an atrium and creates no
+                // secondary room-perimeter lighting/railing rig.
+                Assert.That(FindDescendant(root.transform, "atrium lower fill 02"), Is.Null);
+                Assert.That(FindDescendant(root.transform, "atrium floor reflection 02"), Is.Null);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
         }
 
         [Test]
@@ -522,6 +772,161 @@ namespace HelloWorldRoom.Editor.Tests
             }
         }
 
+        [Test]
+        public void ClassicStairCoresBuildAtriumInspiredCeilingAndWallLighting()
+        {
+            GameObject root = BuildConvertedSector();
+            try
+            {
+                Assert.That(FindDescendant(root.transform, "Classic Stair Core Lighting"), Is.Not.Null);
+                Assert.That(FindDescendant(root.transform, "S6_ClassicCore lighting"), Is.Not.Null);
+                Assert.That(FindDescendant(root.transform, "S5_ClassicCore lighting"), Is.Not.Null);
+
+                int downlights = 0;
+                int downlightBounces = 0;
+                int sconces = 0;
+                int sconceBounces = 0;
+                int landingFills = 0;
+                int vestibuleFills = 0;
+                int ceilingOmnis = 0;
+                int ceilingUplights = 0;
+                foreach (Light light in root.GetComponentsInChildren<Light>(true))
+                {
+                    if (light.name.StartsWith("Classic stair downlight light "))
+                    {
+                        downlights++;
+                        Assert.That(light.type, Is.EqualTo(LightType.Spot));
+                    }
+                    else if (light.name.StartsWith("Classic stair downlight bounce "))
+                    {
+                        downlightBounces++;
+                    }
+                    else if (light.name.Contains("Classic stair sconce") && light.name.Contains(" light "))
+                    {
+                        sconces++;
+                        Assert.That(light.type, Is.EqualTo(LightType.Spot));
+                    }
+                    else if (light.name.Contains("Classic stair sconce") && light.name.Contains(" bounce "))
+                    {
+                        sconceBounces++;
+                    }
+                    else if (light.name.Contains(" landing fill"))
+                    {
+                        landingFills++;
+                    }
+                    else if (light.name.Contains(" vestibule fill "))
+                    {
+                        vestibuleFills++;
+                    }
+                    else if (light.name.StartsWith("Bright stair omni ") && light.name.Contains("ClassicCore"))
+                    {
+                        ceilingOmnis++;
+                        Assert.That(light.intensity, Is.GreaterThanOrEqualTo(5f));
+                    }
+                    else if (light.name.StartsWith("Bright stair ceiling uplight ") && light.name.Contains("ClassicCore"))
+                    {
+                        ceilingUplights++;
+                        Assert.That(light.intensity, Is.GreaterThanOrEqualTo(9f));
+                        Assert.That(Vector3.Dot(light.transform.forward, Vector3.up), Is.GreaterThan(0.99f));
+                    }
+                }
+
+                // Per core: six recessed ceiling lights, six wall sconces,
+                // two landing fills and three storey-vestibule fills.
+                Assert.That(downlights, Is.EqualTo(12));
+                Assert.That(downlightBounces, Is.EqualTo(12));
+                Assert.That(sconces, Is.EqualTo(12));
+                Assert.That(sconceBounces, Is.EqualTo(12));
+                Assert.That(landingFills, Is.EqualTo(4));
+                Assert.That(vestibuleFills, Is.EqualTo(6));
+                Assert.That(ceilingOmnis, Is.EqualTo(12));
+                Assert.That(ceilingUplights, Is.EqualTo(12));
+                Assert.That(HasRendererNameContaining(root, "Classic stair downlight ceiling spill"), Is.True);
+                Assert.That(HasRendererNameContaining(root, "Classic stair sconce S6_ClassicCore wall reflection"), Is.True);
+                Assert.That(HasRendererNameContaining(root, "Bright stair ceiling wash S6_ClassicCore"), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        [Test]
+        public void GuardedScissorStairwellBuildsBrightThreeStoreyLighting()
+        {
+            GameObject root = BuildConvertedSector();
+            try
+            {
+                Assert.That(FindDescendant(root.transform, "Guarded Stairwell Lighting"), Is.Not.Null);
+
+                int ceilingOmnis = 0;
+                int ceilingUplights = 0;
+                int roomFills = 0;
+                int sconces = 0;
+                int sconceBounces = 0;
+                foreach (Light light in root.GetComponentsInChildren<Light>(true))
+                {
+                    if (light.name.StartsWith("Bright stair omni guarded stair"))
+                    {
+                        ceilingOmnis++;
+                        Assert.That(light.intensity, Is.GreaterThanOrEqualTo(5f));
+                    }
+                    else if (light.name.StartsWith("Bright stair ceiling uplight guarded stair"))
+                    {
+                        ceilingUplights++;
+                        Assert.That(light.type, Is.EqualTo(LightType.Spot));
+                        Assert.That(light.intensity, Is.GreaterThanOrEqualTo(9f));
+                        Assert.That(Vector3.Dot(light.transform.forward, Vector3.up), Is.GreaterThan(0.99f));
+                    }
+                    else if (light.name.StartsWith("guarded stair room fill "))
+                    {
+                        roomFills++;
+                        Assert.That(light.intensity, Is.GreaterThanOrEqualTo(4f));
+                    }
+                    else if (light.name.Contains("Guarded stair sconce") && light.name.Contains(" light "))
+                    {
+                        sconces++;
+                        Assert.That(light.type, Is.EqualTo(LightType.Spot));
+                        Assert.That(light.intensity, Is.GreaterThanOrEqualTo(4.5f));
+                    }
+                    else if (light.name.Contains("Guarded stair sconce") && light.name.Contains(" bounce "))
+                    {
+                        sconceBounces++;
+                    }
+                }
+
+                // Two ceiling positions on each of the three storeys, one
+                // broad room fill per storey and two sconces per flight.
+                Assert.That(ceilingOmnis, Is.EqualTo(6));
+                Assert.That(ceilingUplights, Is.EqualTo(6));
+                Assert.That(roomFills, Is.EqualTo(3));
+                Assert.That(sconces, Is.EqualTo(4));
+                Assert.That(sconceBounces, Is.EqualTo(4));
+                Assert.That(HasRendererNameContaining(root, "Bright stair ceiling wash guarded stair"), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        [Test]
+        public void RebuildingSectorKeepsExactlyOneGeneratedRoot()
+        {
+            GameObject root = BuildConvertedSector();
+            try
+            {
+                WolfSectorMeshBuilder builder = root.GetComponent<WolfSectorMeshBuilder>();
+                builder.Build();
+
+                Assert.That(root.GetComponentsInChildren<GeneratedLevelRoot>(true), Has.Length.EqualTo(1));
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
         private GameObject BuildConvertedSector()
         {
             WolfSectorLevelConverter.AddStackedStoreysWithStairwells(sector);
@@ -596,6 +1001,21 @@ namespace HelloWorldRoom.Editor.Tests
             return false;
         }
 
+        private static void AssertRect(Rect actual, Rect expected)
+        {
+            Assert.That(actual.xMin, Is.EqualTo(expected.xMin).Within(0.001f));
+            Assert.That(actual.xMax, Is.EqualTo(expected.xMax).Within(0.001f));
+            Assert.That(actual.yMin, Is.EqualTo(expected.yMin).Within(0.001f));
+            Assert.That(actual.yMax, Is.EqualTo(expected.yMax).Within(0.001f));
+        }
+
+        private static void AssertVector3(Vector3 actual, Vector3 expected)
+        {
+            Assert.That(actual.x, Is.EqualTo(expected.x).Within(0.001f));
+            Assert.That(actual.y, Is.EqualTo(expected.y).Within(0.001f));
+            Assert.That(actual.z, Is.EqualTo(expected.z).Within(0.001f));
+        }
+
         private static bool HasHorizontalQuad(Mesh mesh, float y, float xMin, float xMax, float zMin, float zMax)
         {
             const float eps = 0.001f;
@@ -648,6 +1068,37 @@ namespace HelloWorldRoom.Editor.Tests
 
                 if (Mathf.Abs(quadZMin - zMin) <= eps &&
                     Mathf.Abs(quadZMax - zMax) <= eps &&
+                    Mathf.Abs(quadYMin - yMin) <= eps &&
+                    Mathf.Abs(quadYMax - yMax) <= eps)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool HasVerticalZQuad(Mesh mesh, float z, float xMin, float xMax, float yMin, float yMax)
+        {
+            const float eps = 0.001f;
+            Vector3[] vertices = mesh.vertices;
+            for (int i = 0; i + 3 < vertices.Length; i += 4)
+            {
+                if (Mathf.Abs(vertices[i].z - z) > eps ||
+                    Mathf.Abs(vertices[i + 1].z - z) > eps ||
+                    Mathf.Abs(vertices[i + 2].z - z) > eps ||
+                    Mathf.Abs(vertices[i + 3].z - z) > eps)
+                {
+                    continue;
+                }
+
+                float quadXMin = Mathf.Min(vertices[i].x, vertices[i + 1].x, vertices[i + 2].x, vertices[i + 3].x);
+                float quadXMax = Mathf.Max(vertices[i].x, vertices[i + 1].x, vertices[i + 2].x, vertices[i + 3].x);
+                float quadYMin = Mathf.Min(vertices[i].y, vertices[i + 1].y, vertices[i + 2].y, vertices[i + 3].y);
+                float quadYMax = Mathf.Max(vertices[i].y, vertices[i + 1].y, vertices[i + 2].y, vertices[i + 3].y);
+
+                if (Mathf.Abs(quadXMin - xMin) <= eps &&
+                    Mathf.Abs(quadXMax - xMax) <= eps &&
                     Mathf.Abs(quadYMin - yMin) <= eps &&
                     Mathf.Abs(quadYMax - yMax) <= eps)
                 {

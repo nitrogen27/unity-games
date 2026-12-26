@@ -47,6 +47,22 @@ namespace HelloWorldRoom
         private static readonly int BloomTexId = Shader.PropertyToID("_BloomTex");
 
         private Material material;
+        private Camera view;
+        private Vector4 atrium;
+        private Vector2 galleryExtent;
+
+        public void ClearAtrium()
+        {
+            atrium = Vector4.zero;
+        }
+
+        public void SetAtrium(Vector3 lens, float height, Vector2 size)
+        {
+            view = GetComponent<Camera>();
+            view.depthTextureMode |= DepthTextureMode.Depth;
+            atrium = new Vector4(lens.x, lens.y, lens.z, height);
+            galleryExtent = size * 0.5f + Vector2.one * 6f;
+        }
 
         public void Configure(
             float targetExposure,
@@ -145,21 +161,41 @@ namespace HelloWorldRoom
 
         private void ConfigureMaterial()
         {
-            material.SetFloat(ExposureId, exposure);
-            material.SetFloat(ContrastId, contrast);
+            float blend = 0f;
+            if (view && atrium.w > 0f)
+            {
+                Vector3 delta = view.transform.position - (Vector3)atrium;
+                float outside = Mathf.Max(Mathf.Abs(delta.x) - galleryExtent.x, Mathf.Abs(delta.z) - galleryExtent.y);
+                blend = Mathf.SmoothStep(1f, 0f, outside / 5f);
+            }
+
+            material.SetFloat(ExposureId, Mathf.Lerp(exposure, 1.05f, blend));
+            material.SetFloat(ContrastId, Mathf.Lerp(contrast, 1.12f, blend));
             material.SetFloat(BlackPointId, blackPoint);
-            material.SetFloat(SaturationId, saturation);
+            material.SetFloat(SaturationId, Mathf.Lerp(saturation, 1.02f, blend));
             material.SetFloat(LocalContrastId, localContrast);
             material.SetFloat(LocalRadiusId, localRadius);
             material.SetFloat(ShadowLiftId, shadowLift);
             material.SetFloat(HighlightPunchId, highlightPunch);
-            material.SetFloat(BloomThresholdId, bloomThreshold);
-            material.SetFloat(BloomIntensityId, bloomIntensity);
+            material.SetFloat(BloomThresholdId, Mathf.Lerp(bloomThreshold, 1.15f, blend));
+            material.SetFloat(BloomIntensityId, Mathf.Lerp(bloomIntensity, 0.36f, blend));
             material.SetFloat(BloomKneeId, bloomKnee);
             material.SetFloat(BloomScatterId, bloomScatter);
-            material.SetFloat(VignetteId, vignette);
+            material.SetFloat(VignetteId, Mathf.Lerp(vignette, 0.12f, blend));
             material.SetFloat(WarmHighlightsId, warmHighlights);
-            material.SetFloat(CoolShadowsId, coolShadows);
+            material.SetFloat(CoolShadowsId, Mathf.Lerp(coolShadows, 0.14f, blend));
+
+            if (blend <= 0f)
+            {
+                material.DisableKeyword("WOLF_ATRIUM");
+                return;
+            }
+
+            material.EnableKeyword("WOLF_ATRIUM");
+            material.SetVector("_Atrium", atrium);
+            material.SetFloat("_HallBlend", blend);
+            material.SetMatrix("_ViewToWorld", view.cameraToWorldMatrix);
+            material.SetVector("_Frustum", new Vector4(1f / view.projectionMatrix.m00, 1f / view.projectionMatrix.m11, 0f, 0f));
         }
 
         private bool EnsureMaterial()
