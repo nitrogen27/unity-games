@@ -1470,12 +1470,12 @@ namespace WolfMini.Level
             railings.AddComponent<MeshFilter>().sharedMesh = mesh;
             MeshRenderer renderer = railings.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = materialLibrary.RailMaterial;
-            if (hall != null)
+            if (hall != null && gallerySteel == null && Resources.Load<Shader>("WolfGallerySteel") is Shader steelShader)
             {
-                if (gallerySteel == null)
-                {
-                    gallerySteel = new Material(Resources.Load<Shader>("WolfGallerySteel")) { hideFlags = HideFlags.DontSave };
-                }
+                gallerySteel = new Material(steelShader) { hideFlags = HideFlags.DontSave };
+            }
+            if (hall != null && gallerySteel != null)
+            {
                 Rect bounds = hall.opening;
                 gallerySteel.SetVector("_Hall", new Vector4(bounds.center.x, bounds.center.y, bounds.width / 2f, bounds.height / 2f));
                 renderer.sharedMaterial = gallerySteel;
@@ -2450,16 +2450,17 @@ namespace WolfMini.Level
                 Vector2 mid = (wall.start + wall.end) * 0.5f;
                 if (InHall(new Vector3(mid.x, wall.baseY, mid.y)))
                 {
-                    if (printMaterial == null)
+                    if (printMaterial == null && Resources.Load<Shader>("WolfAtriumPrint") is Shader printShader)
                     {
-                        printMaterial = new Material(Resources.Load<Shader>("WolfAtriumPrint"))
+                        printMaterial = new Material(printShader)
                         {
                             mainTexture = materialLibrary.WallAtlasMaterial.mainTexture,
                             hideFlags = HideFlags.DontSave
                         };
                         printMaterial.SetFloat("_WindowScale", materialLibrary.WallAtlasMaterial.GetFloat("_WindowScale"));
                     }
-                    wallSubmesh = GetOverrideSubmesh(overrideSubmeshes, overrideMaterials, printMaterial);
+                    if (printMaterial != null)
+                        wallSubmesh = GetOverrideSubmesh(overrideSubmeshes, overrideMaterials, printMaterial);
                 }
             }
             Rect window = WolfFull3DMaterialLibrary.GetWallTileUV(wall.style);
