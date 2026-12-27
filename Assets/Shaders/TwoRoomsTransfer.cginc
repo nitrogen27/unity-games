@@ -137,13 +137,6 @@ float4 Transfer(float2 uv, int layer)
     return value;
 }
 
-float DirectionalWeight(float3 n, float4 moment)
-{
-    // Normalize against the geometric face, so a smooth surface
-    // reproduces the integrated irradiance from the radiosity solve.
-    return clamp(dot(n, moment.xyz) / max(moment.w, 1e-6), 0, 2);
-}
-
 // Texel of the patch at p on the face that n points away from, and the mean
 // reflectance there.
 float2 Patch(float3 p, float3 n, out float3 rho)
@@ -177,22 +170,51 @@ float2 Patch(float3 p, float3 n, out float3 rho)
     return (float2(face,room) + clamp(uv,_PatchInset,1-_PatchInset)) / float2(6,32*Sources);
 }
 
-float3 FaceLight(float3 p, float3 n, bool outgoing)
+// The bounced light of all sources at their present power and door positions, a
+// column for each face and a row for each room like _Transport. Summed up once
+// for all pixels by the pass ROOM LIGHT of TwoRoomsLightScattering.shader.
+// First three blocks: red, green and blue irradiance over pi as vectors, a surface
+// receives their part along its normal. Last block: with the direct light, for
+// what a mirror sees.
+Texture2D<float4> _RoomLight;
+
+float4 RoomLight(float2 at)
+{
+    int block = (int)(at.x*4), room = (int)(at.y*4);
+    at = float2(frac(at.x*4), at.y/(8*Sources));
+    float4 sum = 0;
+    for (int k = 0; k < Sources; ++k)
+    {
+        if (Separated(room, k == 0 ? 0 : (k < 3 ? 1 : 2))) continue;
+        float3 power = k == 0 ? _Tungsten : (k == 1 ? _Daylight : (k == 2 ? _Sky : _PendantPower[max(k-3,0)].rgb));
+        float4 light = Transfer(at, 4*k), moment = Transfer(at, 4*k + 4*Sources);
+        // Relative to the geometric face, so a smooth surface reproduces the
+        // irradiance of the radiosity solve.
+        if (block == 3) sum.rgb += power * (light.rgb + light.a);
+        else sum.xyz += power[block] * light[block] * moment.xyz / max(moment.w,1e-6);
+    }
+    return sum;
+}
+
+// Irradiance over pi on the relief n of a surface.
+float3 Gathered(float3 p, float3 n)
+{
+    float3 rho, a = abs(n), face = step(a.yzx,a) * step(a.zxy,a) * n, light;
+    float2 at = Patch(p,n,rho) * float2(.25,8*Sources);
+    [unroll] for (int k = 0; k < 3; ++k)
+    {
+        float3 v = _RoomLight.SampleLevel(sampler_LinearClamp, at + float2(.25*k,0), 0).xyz;
+        light[k] = clamp(dot(n,v), 0, 2*dot(sign(face),v));
+    }
+    return light;
+}
+
+// Radiance that leaves a wall towards a mirror.
+float3 Returned(float3 p, float3 n)
 {
     float3 rho;
-    float2 uv = Patch(p, n, rho);
-    float3 sum = 0;
-    [loop] for (int k = 0; k < Sources; ++k)
-    {
-        int home = k == 0 ? 0 : (k < 3 ? 1 : 2);
-        if (Separated(Interior(p),home)) continue;
-        float3 power = k == 0 ? _Tungsten : (k == 1 ? _Daylight : _Sky);
-        if (k >= 3) power = _PendantPower[k-3].rgb;
-        float4 light = Transfer(uv, 4*k);
-        if (outgoing) sum += power * (light.rgb + light.a);
-        else sum += power * light.rgb * DirectionalWeight(n, Transfer(uv, 4*k + 4*Sources));
-    }
-    return outgoing ? rho*sum : sum;
+    float2 at = Patch(p,n,rho) * float2(.25,8*Sources);
+    return rho * _RoomLight.SampleLevel(sampler_LinearClamp, at + float2(.75,0), 0).rgb;
 }
 
 // Part of the window seen from p past the edges of the inner and the

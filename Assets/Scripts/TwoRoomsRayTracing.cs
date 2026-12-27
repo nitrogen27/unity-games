@@ -49,10 +49,19 @@ namespace HelloWorldRoom
 
         private static int[] Ids(params string[] names) => names.Select(Shader.PropertyToID).ToArray();
 
-        private bool Supported => SystemInfo.supportsComputeShaders && tracer && lighting &&
-            SystemInfo.IsFormatSupported(GraphicsFormat.R32G32_UInt, GraphicsFormatUsage.LoadStore) &&
-            SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormatUsage.LoadStore) &&
-            tracer.HasKernel("Light") && tracer.IsSupported(tracer.FindKernel("Light"));
+        // Only the ray tracing units of a graphics card keep the frame short enough.
+        // Unity does not offer them on Metal, so a Mac keeps the ordinary light.
+        private bool Supported
+        {
+            get
+            {
+                if (!SystemInfo.supportsInlineRayTracing || !tracer || !lighting || !tracer.HasKernel("Light")) return false;
+                tracer.EnableKeyword(Units);
+                return tracer.IsSupported(tracer.FindKernel("Light")) &&
+                    SystemInfo.IsFormatSupported(GraphicsFormat.R32G32_UInt, GraphicsFormatUsage.LoadStore) &&
+                    SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormatUsage.LoadStore);
+            }
+        }
 
         private void Awake()
         {
@@ -69,7 +78,7 @@ namespace HelloWorldRoom
         {
             if (rayTracing && !running && !Supported)
             {
-                Debug.LogWarning("Ray tracing for TwoRooms needs compute shaders, its tracer and the lighting component. The ordinary lighting stays on.", this);
+                Debug.LogWarning("Ray tracing for TwoRooms needs a graphics card with ray tracing units, its tracer and the lighting component. The ordinary lighting stays on.", this);
                 rayTracing = false;
             }
             if (!rayTracing || !film.isActiveAndEnabled || !lighting.isActiveAndEnabled || view.orthographic)
@@ -117,8 +126,8 @@ namespace HelloWorldRoom
         // The geometry is read once. Later both leaves move independently.
         private void Load()
         {
-            // The ray tracing units of the graphics card, or the compute shader
-            // alone where the card or the graphics API does not offer them.
+            // The compute shader alone is left for checks without such a card,
+            // Supported keeps it out of the game.
             hardware = SystemInfo.supportsInlineRayTracing;
             if (hardware)
             {

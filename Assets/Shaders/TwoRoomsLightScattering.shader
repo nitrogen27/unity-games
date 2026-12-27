@@ -4,11 +4,11 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
     SubShader
     {
         Tags { "Queue" = "Transparent+40" "RenderType" = "Transparent" }
-        GrabPass { "_TwoRoomsOpaque" }
         Pass
         {
             Cull Off ZTest Always ZWrite Off
-            Blend Off
+            // What the air leaves of the opaque picture, and the light on top.
+            Blend One SrcAlpha
             ColorMask RGB
             CGPROGRAM
             #pragma target 4.5
@@ -19,16 +19,43 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             #include "TwoRoomsTransfer.cginc"
             #include "TwoRoomsRays.cginc"
 
+            // Shadow maps of the ceiling lamps, see TwoRoomsLampShadows.cs.
+            #define LAMP_SHADOW 1
+            static const int Search = 6, Samples = 8;
+            TextureCubeArray<float> _LampShadows;
+            float4 _LampDepth;      // far/(far-near), far*near/(far-near), texels
+            SamplerState sampler_PointClamp;
+            SamplerComparisonState sampler_LinearClampCompare;
+
+            float MapSize() { return _LampDepth.z; }
+
+            float Caster(float3 w, uint lamp)
+            {
+                float z = _LampShadows.SampleLevel(sampler_PointClamp, float4(w,lamp), 0);
+                #if defined(UNITY_REVERSED_Z)
+                    z = 1 - z;
+                #endif
+                return _LampDepth.y / max(1e-6, _LampDepth.x - z);
+            }
+
+            float Lit(float3 w, float distance, uint lamp)
+            {
+                float z = _LampDepth.x - _LampDepth.y/distance;
+                #if defined(UNITY_REVERSED_Z)
+                    z = 1 - z;
+                #endif
+                return _LampShadows.SampleCmpLevelZero(sampler_LinearClampCompare, float4(w,lamp), z);
+            }
+            #include "TwoRoomsLampLight.cginc"
+
             // Everything here is linear radiance. TwoRoomsFilm develops the sum.
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
-            sampler2D _TwoRoomsOpaque;
 
             struct Varyings
             {
                 float4 position : SV_POSITION;
                 float2 uv : TEXCOORD0;
                 float3 ray : TEXCOORD1;
-                float2 grab : TEXCOORD2;
             };
 
             Varyings Vert(uint id : SV_VertexID)
@@ -37,7 +64,6 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 float2 ndc = float2((id << 1) & 2, id & 2) * 2 - 1;
                 o.position = float4(ndc, UNITY_NEAR_CLIP_VALUE, 1);
                 o.uv = ComputeScreenPos(o.position).xy;
-                o.grab = ComputeGrabScreenPos(o.position).xy;
                 float2 xy = (ndc + float2(UNITY_MATRIX_P._m02, UNITY_MATRIX_P._m12)) /
                             float2(UNITY_MATRIX_P._m00, UNITY_MATRIX_P._m11);
                 o.ray = mul((float3x3)UNITY_MATRIX_I_V, float3(xy, -1));
@@ -53,6 +79,12 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             {
                 if (Separated(Interior(p),1)) return 0;
                 float4 window = VisibleWindow(p);
+                if (Interior(p) != 1)
+                {
+                    // Only a strip of the other rooms sees it through the door.
+                    float2 x = p.x + (_Beam.x-p.x) * (WindowDoorZ-p.z) / (window.zw-p.z);
+                    if (p.z >= WindowDoorZ || max(x.x,x.y) < -DoorHalf || min(x.x,x.y) > DoorHalf) return 0;
+                }
                 float2 size = max(0, window.yw - window.xz);
                 float area = size.x * size.y * (1 - 16*_Bars.z / (_Opening.w-_Opening.z)) / 8;
                 float NoV = max(.001, dot(n,v));
@@ -98,7 +130,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             Texture2D<float4> _RayLight, _RayMoment, _RayMirror;
 
             // Bilinear, but only from pixels in the plane of this surface.
-            void Gathered(int2 px, out float3 plane, out float4 light, out float3 moment)
+            void Collected(int2 px, out float3 plane, out float4 light, out float3 moment)
             {
                 uint2 own = _RayPlanes[px];
                 float z = asfloat(own.x), sum = 0;
@@ -135,7 +167,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     if (dot(d,plane) <= 0) continue;
                     // Every direction stands for its share of the lobe.
                     float spread = min(.5,rsqrt(UNITY_PI*Steps*Density(n,-ray,h,a))), ahead, open = WindowAhead(p,d,spread,ahead);
-                    sum += Shafts(p,d) ? open*Transmission(p,p+d*ahead,ahead) : open;
+                    if (open > 0) sum += Shafts(p,d) ? open*Transmission(p,p+d*ahead,ahead) : open;
                 }
                 return _Sky * (share*sum/Steps);
             }
@@ -190,7 +222,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                         room = room == 2 ? (entry ? 0 : 1) : 2;
                     }
                 }
-                float3 reflected = FaceLight(end,normal,true);
+                float3 reflected = Returned(end,normal);
                 // A reflected ray can see scattered daylight only up to the
                 // first solid surface, including the moving leaf.
                 if (p.y < .034 && d.y > 0)
@@ -203,29 +235,48 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
 
             #endif
 
-            float3 Bounce(float2 uv, float3 p, float3 ray)
+            // Direct light of the ceiling lamps.
+            float3 Lamps(float3 p, float3 n, float3 v, float3 albedo, float4 spec, float grain)
             {
-                float4 diffuse = tex2D(_CameraGBufferTexture0,uv);
-                float4 spec = tex2D(_CameraGBufferTexture1,uv);
-                float3 n = normalize(tex2D(_CameraGBufferTexture2,uv).rgb*2-1);
-                #if defined(UNITY_COLORSPACE_GAMMA)
-                    // The deferred buffers contain display-space material colours
-                    // in this project. Multiply reflected flux by linear albedo.
-                    diffuse.rgb = GammaToLinearSpace(diffuse.rgb / (1 - unity_ColorSpaceDielectricSpec.r)) * .96;
-                    spec.rgb = GammaToLinearSpace(spec.rgb);
-                #endif
+                if (Separated(Interior(p),2)) return 0;
+                float3 sum = 0;
+                [loop] for (uint j = 0; j < (uint)PendantCount; ++j)
+                {
+                    if (!any(_PendantPower[j].rgb > 0)) continue;
+                    float3 vec = p - _Pendants[j].xyz;
+                    float r2 = max(1e-4,dot(vec,vec)), dist = sqrt(r2);
+                    float3 l = -vec/dist;
+                    float light = LampFalloff(r2,_Pendants[j].w) * DomeIrradiance(l.y,dist);
+                    if (light <= 0 || dot(n,l) <= -.2) continue;
+                    light *= Portal(p,_Pendants[j].xyz,.025);
+                    if (light <= 0) continue;
+                    light *= LampShadow(vec, dist, n, grain, DomeSize, 2.8, j);
+                    if (light <= 0) continue;
+                    // Half the glass: its mean point, not its edge, matches the
+                    // reflection integrated over the whole dome. Flush lamps graze the
+                    // ceiling, where the edge of the glass has a far larger cosine
+                    // than its centre.
+                    float energy;
+                    float3 s = SphereHighlight(vec, dist, n, v, 1-spec.a, .5*DomeSize.x, energy);
+                    sum += _PendantPower[j].rgb * (light * Reflected(albedo, spec.rgb, 1-spec.a, n, v, l, s, saturate(dot(n,l)), energy));
+                }
+                return sum;
+            }
+
+            float3 Bounce(float2 uv, float3 p, float3 ray, float4 diffuse, float4 spec, float3 n)
+            {
                 float rough = 1 - spec.a;
                 #if defined(TWO_ROOMS_RAYS)
                     float3 plane, moment;
                     float4 light, mirror = _RayMirror[uv*_ScreenParams.xy];
-                    Gathered(uv*_ScreenParams.xy, plane, light, moment);
+                    Collected(uv*_ScreenParams.xy, plane, light, moment);
                     // The relief turns the surface towards or away from that light.
                     float3 even = light.rgb * clamp(dot(n,moment) / max(1e-6,dot(plane,moment)), 0, 2);
                     float3 window = WindowReturn(p,n,-ray,diffuse.rgb,spec) * light.a;
                     mirror.rgb = lerp(even,mirror.rgb,saturate(2*mirror.a)*smoothstep(.65,.45,rough)) + MirroredSky(uv*_ScreenParams.xy,p,plane,n,ray,rough) * saturate(8*light.a);
                     return (diffuse.rgb*even + window + mirror.rgb*EvenReflectance(spec.rgb,rough,saturate(dot(-ray,n)))) * diffuse.a;
                 #else
-                float3 indirect = FaceLight(p,n,false);
+                float3 indirect = Gathered(p,n);
                 float3 result = diffuse.rgb * indirect;
                 result += WindowReturn(p,n,-ray,diffuse.rgb,spec);
                 float f = pow(1-saturate(dot(-ray,n)),5);
@@ -241,9 +292,10 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             // Single scattering from the lamp along the visible ray, with the
             // same falloff, distribution and door as its direct light. Equal
             // steps of the angle seen from the bulb follow the inverse square.
-            float3 LampScatter(float3 eye, float3 ray, float end)
+            // The TAA averages their places over the frames.
+            float3 LampScatter(float3 eye, float3 ray, float end, float grain)
             {
-                const int Steps = 10;
+                const int Steps = 3;
                 if (Separated(Interior(eye),0)) return 0;
                 float3 toLamp = _Lamp.xyz - eye;
                 float nearest = dot(toLamp,ray);
@@ -253,7 +305,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 [unroll] for (int k = 0; k < Steps; ++k)
                 {
                     float s, c;
-                    sincos(lerp(first,last,(k+.5)/Steps), s, c);
+                    sincos(lerp(first,last,(k+grain)/Steps), s, c);
                     float r = height/c, t = nearest + r*s;
                     float3 p = eye + ray*t;
                     float power = Distribution(p-_Lamp.xyz);
@@ -264,52 +316,68 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 return _Tungsten * (.25 * sum * (last-first) / (Steps*height));
             }
 
-            // Clip each integral to the real range of the bowl and the visible
+            float Arctan(float x)
+            {
+                float a = abs(x), b = min(a,1/max(a,1e-6)), c = b/(1+.28*b*b);
+                return sign(x) * (a > 1 ? 1.5707963-c : c);
+            }
+
+            // Clip the integral to the real range of the bowl and the visible
             // segment. Angular steps resolve the rapid falloff near the glass.
-            float3 PendantScatter(float3 eye, float3 ray, float end)
+            // The haze is a few percent of the light: every pixel follows one lamp
+            // in a frame, chosen by its share, and the TAA averages all of them.
+            float3 PendantScatter(float3 eye, float3 ray, float end, float2 grain)
             {
                 if (Separated(Interior(eye),2)) return 0;
-                float3 sum = 0;
-                const int Steps = 6;
-                int from = Interior(eye), toRoom = Interior(eye+ray*end);
-                float2 crossing = (float2(0,WindowDoorZ)-eye.z) / (abs(ray.z)<1e-5 ? 1e-5 : ray.z);
-                [loop] for (int j=0; j<PendantCount; ++j)
+                float height = 1, along = 0, lo = 0, hi = 0, share = 0, total = 0;
+                uint lamp = 0;
+                [loop] for (uint j=0; j<(uint)PendantCount; ++j)
                 {
-                    float4 source = _Pendants[j];
-                    float3 power = _PendantPower[j].rgb;
-                    if (!any(power > 0)) continue;
-                    float3 to = source.xyz-eye;
-                    float along = dot(to,ray);
-                    float h2 = max(.01,dot(to,to)-along*along);
-                    float chord = sqrt(max(0,1/source.w-h2));
-                    float lo = max(-along,-chord), hi = min(end-along,chord);
-                    if (hi <= lo) continue;
-                    float height = sqrt(h2);
-                    float first = atan2(lo,height), width = (atan2(hi,height)-first)/Steps;
-                    // Weight the split sample by its angular span on each side
-                    // of the door. A single density lookup creates visible rings.
-                    float2 split = 0;
-                    if (from != toRoom && (from < 2 || toRoom < 2))
-                        split = (atan2(crossing-along,float2(height,height))-first)/max(width,1e-6);
-                    float energy = 0;
-                    [loop] for (int k=0; k<Steps; ++k)
+                    float3 to = _Pendants[j].xyz-eye;
+                    float t = dot(to,ray), h2 = max(.01,dot(to,to)-t*t), chord = sqrt(max(0,1/_Pendants[j].w-h2));
+                    float from = max(-t,-chord), upto = min(end-t,chord), h = sqrt(h2);
+                    float weight = dot(_PendantPower[j].rgb,1) * (Arctan(upto/h)-Arctan(from/h)) / h;
+                    if (upto <= from || weight <= 0) continue;
+                    total += weight;
+                    if (grain.x*total < weight)
                     {
-                        float sn,cs;
-                        sincos(first+(k+.5)*width,sn,cs);
-                        float r = height/cs, t = along+r*sn;
-                        float3 p = eye+t*ray;
-                        float form = PendantProfile((source.y-p.y)/r) * smoothstep(DomeSize.y,DomeSize.x,r);
-                        float depth = OpticalDepth(eye,p,t)+OpticalDepth(p,source.xyz,r);
-                        float2 beforeDoor = saturate(split-k);
-                        float2 fraction = lerp(float2(toRoom == 0, toRoom == 1),
-                                               float2(from == 0, from == 1), beforeDoor);
-                        float density = _Dust.z + dot(fraction,_Dust.xy-_Dust.z);
-                        energy += density*Phase(-sn)*exp(-depth)*form*
-                            r*r*LampFalloff(r*r,source.w)*Portal(p,source.xyz,.12);
+                        grain.x *= total/weight;
+                        lamp = j; share = weight;
+                        height = h; along = t; lo = from; hi = upto;
                     }
-                    sum += power * (.25*energy*width/height);
+                    else grain.x = (grain.x*total-weight) / (total-weight);
                 }
-                return sum;
+                if (share <= 0) return 0;
+
+                const int Steps = 2;
+                float4 source = _Pendants[lamp];
+                int from = Interior(eye), toRoom = Interior(eye+ray*end);
+                float first = atan2(lo,height), width = (atan2(hi,height)-first)/Steps;
+                // Weight the split sample by its angular span on each side
+                // of the door. A single density lookup creates visible rings.
+                float2 split = 0;
+                if (from != toRoom && (from < 2 || toRoom < 2))
+                {
+                    float2 crossing = (float2(0,WindowDoorZ)-eye.z) / (abs(ray.z)<1e-5 ? 1e-5 : ray.z);
+                    split = (atan2(crossing-along,float2(height,height))-first)/max(width,1e-6);
+                }
+                float energy = 0;
+                [loop] for (int k=0; k<Steps; ++k)
+                {
+                    float sn,cs;
+                    sincos(first+(k+grain.y)*width,sn,cs);
+                    float r = height/cs, t = along+r*sn;
+                    float3 p = eye+t*ray;
+                    float form = PendantProfile((source.y-p.y)/r) * smoothstep(DomeSize.y,DomeSize.x,r);
+                    float depth = OpticalDepth(eye,p,t)+OpticalDepth(p,source.xyz,r);
+                    float2 beforeDoor = saturate(split-k);
+                    float2 fraction = lerp(float2(toRoom == 0, toRoom == 1),
+                                           float2(from == 0, from == 1), beforeDoor);
+                    float density = _Dust.z + dot(fraction,_Dust.xy-_Dust.z);
+                    energy += density*Phase(-sn)*exp(-depth)*form*
+                        r*r*LampFalloff(r*r,source.w)*Portal(p,source.xyz,.12);
+                }
+                return _PendantPower[lamp].rgb * (.25*energy*width/height * total/share);
             }
 
             // Estimate local occlusion from nearby opaque depth. The comparison
@@ -353,6 +421,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 #endif
                 float3 eye = _WorldSpaceCameraPos;
                 float3 p = eye + ray*end;
+                float grain = Grain(i.position.xy), opaque = 1;
                 float3 surface;
                 // A wall at the far end of the T can be over 30 m away. Only a
                 // clear depth sample through the real window can see the sky.
@@ -363,19 +432,77 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     bool throughWindow = ray.x < 0 && end > 0 && all(p.yz >= _Opening.xz) && all(p.yz <= _Opening.yw);
                     if (!throughWindow || Portal(eye,p,.001) <= 0) return 0;
                     surface = _Sky;
+                    opaque = 0;
                 }
                 else
                 {
                     // Seal the clearance at the bottom and top of each sliding
                     // leaf, including a subpixel view through the door tracks.
                     if (Separated(Interior(eye),Interior(p))) return 0;
-                    surface = tex2D(_TwoRoomsOpaque,i.grab).rgb + Bounce(i.uv,p,ray) * (1-occlusion);
+                    float4 diffuse = tex2D(_CameraGBufferTexture0,i.uv);
+                    float4 spec = tex2D(_CameraGBufferTexture1,i.uv);
+                    float3 n = normalize(tex2D(_CameraGBufferTexture2,i.uv).rgb*2-1);
+                    #if defined(UNITY_COLORSPACE_GAMMA)
+                        // The deferred buffers contain display-space material colours
+                        // in this project. Multiply reflected flux by linear albedo.
+                        diffuse.rgb = GammaToLinearSpace(diffuse.rgb / (1 - unity_ColorSpaceDielectricSpec.r)) * .96;
+                        spec.rgb = GammaToLinearSpace(spec.rgb);
+                    #endif
+                    surface = Lamps(p,n,-ray,diffuse.rgb,spec,grain)
+                        + Bounce(i.uv,p,ray,diffuse,spec,n) * (1-occlusion);
                 }
 
-                float3 rgb = surface * Transmission(eye,eye+ray*end,end);
-                rgb += ShaftRadiance(eye,ray,end,36) + LampScatter(eye,ray,end) + PendantScatter(eye,ray,end);
-                return float4(rgb,1);
+                float clear = Transmission(eye,eye+ray*end,end);
+                float3 rgb = surface * clear;
+                rgb += ShaftRadiance(eye,ray,end,36) + LampScatter(eye,ray,end,grain) + PendantScatter(eye,ray,end,float2(grain,Grain(i.position.yx+31)));
+                return float4(rgb, opaque*clear);
             }
+            ENDCG
+        }
+
+        // The bounced light of all sources, see _RoomLight.
+        Pass
+        {
+            Name "ROOM LIGHT"
+            Tags { "LightMode" = "TwoRoomsRoomLight" }
+            Cull Off ZTest Always ZWrite Off
+            CGPROGRAM
+            #pragma target 4.5
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #include "UnityCG.cginc"
+            #include "TwoRoomsTransfer.cginc"
+            struct Varyings
+            {
+                float4 position : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+            Varyings Vert(uint id : SV_VertexID)
+            {
+                Varyings o;
+                o.uv = float2((id << 1) & 2, id & 2);
+                o.position = float4(o.uv*2-1, UNITY_NEAR_CLIP_VALUE, 1);
+                #if UNITY_UV_STARTS_AT_TOP
+                    o.uv.y = 1-o.uv.y;
+                #endif
+                return o;
+            }
+            float4 Frag(Varyings i) : SV_Target { return RoomLight(i.uv); }
+            ENDCG
+        }
+
+        // Depth seen from a lamp, only for TwoRoomsLampShadows.cs.
+        Pass
+        {
+            Name "LAMP DEPTH"
+            Tags { "LightMode" = "TwoRoomsLampDepth" }
+            ColorMask 0
+            CGPROGRAM
+            #pragma vertex Vert
+            #pragma fragment Frag
+            #include "UnityCG.cginc"
+            float4 Vert(float4 vertex : POSITION) : SV_POSITION { return UnityObjectToClipPos(vertex); }
+            float4 Frag() : SV_Target { return 0; }
             ENDCG
         }
     }

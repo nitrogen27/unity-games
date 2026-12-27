@@ -88,19 +88,21 @@ bool SunPath(float3 p, float4 beam, float4 opening)
         && Portal(p,float3(beam.x,at),.001) > 0;
 }
 
-// Projected area of the opal dome, occluded at grazing angles by the
-// flush mounting ring. Keep in sync with TwoRoomsRadiosity.Sample.
+// Projected area of the opal dome, occluded above the horizon by the
+// flush mounting ring. Fitted to the light traced from the glass of
+// Pendant.asset. Keep in sync with TwoRoomsRadiosity.Sample.
 static const float2 DomeSize = float2(.145,.071);
 float PendantProfile(float down)
 {
     float d = saturate(down);
-    return smoothstep(-.29,.34,down) * (.20 + .19*d + .61*d*d);
+    return smoothstep(-.55,0,down) * (.46 + .56*d);
 }
 
 float DomeIrradiance(float down, float distance)
 {
-    // Exclude the drum itself. Its near-field return is in Pendant.shader.
-    return smoothstep(.38,.43,distance) * PendantProfile(down);
+    // The ring shades the ceiling around the lamp. The near-field return of
+    // the drum itself is in Pendant.shader.
+    return smoothstep(.55,.70,distance) * PendantProfile(down);
 }
 
 // Half width and half height of the opal glass.

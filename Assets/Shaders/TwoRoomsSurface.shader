@@ -21,7 +21,7 @@ Shader "WolfMini/Two Rooms Surface"
 
         sampler2D _MainTex, _BumpMap, _MAHS;
         float _TileMeters, _Relief, _Polish, _Reflectance, _Saturation;
-        float4 _Origin;
+        float4 _Origin, _BumpMap_TexelSize;
 
         struct Input
         {
@@ -84,6 +84,20 @@ Shader "WolfMini/Two Rooms Surface"
                 o.Normal = normalize(half3(o.Normal.xy * (1+wear) + gradient*wear, o.Normal.z));
                 half sheen = .73 + (pore.a - .45)*.55 + (mask.a - .4)*.64;
                 o.Smoothness = lerp(mask.a,clamp(sheen,.38,.84),wear);
+                // Relief finer than a pixel averages out in the mip levels, and
+                // distant slabs would shine as if wet. Its slopes return as
+                // roughness: what Floor_Limestone_Normal loses over the texels
+                // of a pixel, fitted to frames with 64 samples per pixel, and
+                // the jumps between pixels that break bright seams into dashes.
+                float2 across = ddx(i.tileUV)*_BumpMap_TexelSize.zw, along = ddy(i.tileUV)*_BumpMap_TexelSize.zw;
+                float texels = .106*pow(abs(across.x*along.y-across.y*along.x),1.15);
+                float lost = texels/(1+texels);
+                float3 dx = ddx(o.Normal), dy = ddy(o.Normal);
+                float slopes = lost * (.00066*(1+wear)*(1+wear) + .0014*wear*wear
+                    + .25*lost*(dot(dx,dx)+dot(dy,dy)));
+                float rough = 1-o.Smoothness;
+                rough *= rough;
+                o.Smoothness = 1-sqrt(sqrt(rough*rough + 2*slopes));
             }
             o.Alpha = 1;
         }

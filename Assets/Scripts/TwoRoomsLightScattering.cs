@@ -1,9 +1,12 @@
+using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 
 namespace HelloWorldRoom
 {
-    // One transparent pass after the opaque geometry, before the existing TAA.
+    // One transparent pass after the opaque geometry, before the existing TAA: the
+    // ceiling lamps, the bounced light, the reflections and the haze.
     // The transport texture stores unit responses, never a baked-in light level.
     // The result is linear radiance for TwoRoomsFilm on the same camera.
     [DisallowMultipleComponent]
@@ -51,6 +54,10 @@ namespace HelloWorldRoom
         private Material pass;
         private MaterialPropertyBlock emission, lighting;
         private RenderParams draw;
+        private TwoRoomsLampShadows shadows;
+        private RenderTexture roomLight;
+        private CommandBuffer sum;
+        private readonly List<Light> hidden = new List<Light>();
 
         private void OnEnable()
         {
@@ -102,6 +109,53 @@ namespace HelloWorldRoom
                 high - slope.x * (outside - plane), near - slope.y * (inside - plane),
                 far - slope.y * (outside - plane)));
             lighting.SetVector("_Beam", new Vector4(plane, slope.x, slope.y, inside));
+
+            Light first = pendants.FirstOrDefault(l => l);
+            shadows = new TwoRoomsLampShadows(FindObjectsByType<MeshRenderer>(FindObjectsInactive.Include)
+                .Where(r => r.gameObject.scene == gameObject.scene && r.shadowCastingMode != ShadowCastingMode.Off).ToArray(),
+                pass, PendantCount, first ? first.shadowNearPlane : .1f);
+            lighting.SetTexture("_LampShadows", shadows.Cubes);
+
+            // Four rooms and four blocks of six faces, with the patches of the transport.
+            int patch = transport.width / 6;
+            roomLight = new RenderTexture(24 * patch, 4 * patch, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+            {
+                name = "TwoRooms bounced light", wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave
+            };
+            sum = new CommandBuffer { name = "TwoRooms bounced light" };
+            lighting.SetTexture("_RoomLight", roomLight);
+            Camera.onPreCull += Hide;
+            Camera.onPostRender += Show;
+        }
+
+        // The pass below lights the surfaces with all ceiling lamps at once, in the
+        // game camera Unity need not draw them. Nor the lantern or the sun when a
+        // closed door keeps their light out of the volume around the camera.
+        private void Hide(Camera view)
+        {
+            if (view != draw.camera) return;
+            hidden.AddRange(pendants);
+            int here = Room(view.transform.position);
+            if (!Connected(here, 0)) hidden.Add(lamp);
+            if (!Connected(here, 1)) hidden.Add(sunlight);
+            hidden.RemoveAll(l => !l || !l.enabled);
+            foreach (var l in hidden) l.enabled = false;
+        }
+
+        private void Show(Camera view)
+        {
+            if (view != draw.camera) return;
+            foreach (var l in hidden) l.enabled = true;
+            hidden.Clear();
+        }
+
+        // Interior and Separated of TwoRoomsLight.cginc.
+        private static int Room(Vector3 p) => p.x >= 5.999f ? 3 : p.z < 0 ? 0 : p.z > 8.18f ? 1 : 2;
+
+        private bool Connected(int from, int to)
+        {
+            var shift = Shifts;
+            return from == to || ((shift.x > .07f || (from != 0 && to != 0)) && (shift.y > .07f || (from != 1 && to != 1)));
         }
 
         // Decode the hue and keep the brightness linear, as TwoRoomsDeferred does.
@@ -162,6 +216,12 @@ namespace HelloWorldRoom
             Shader.SetGlobalVector(DoorsId, Shifts);
             Shader.SetGlobalVector("_TwoRoomsBeam", lighting.GetVector("_Beam"));
             Shader.SetGlobalVector("_TwoRoomsWindow", lighting.GetVector("_Window"));
+            shadows.Update(PendantPositions);
+            lighting.SetVector("_LampDepth", shadows.Depth);
+            sum.Clear();
+            sum.SetRenderTarget(roomLight);
+            sum.DrawProcedural(Matrix4x4.identity, pass, pass.FindPass("ROOM LIGHT"), MeshTopology.Triangles, 3, 1, lighting);
+            Graphics.ExecuteCommandBuffer(sum);
             Graphics.RenderPrimitives(draw, MeshTopology.Triangles, 3);
         }
 
@@ -174,6 +234,13 @@ namespace HelloWorldRoom
         private void OnDisable()
         {
             ClearEmission();
+            Camera.onPreCull -= Hide;
+            Camera.onPostRender -= Show;
+            shadows?.Dispose();
+            shadows = null;
+            sum?.Release();
+            sum = null;
+            if (roomLight) Destroy(roomLight);
             Shader.SetGlobalVector(DoorsId, Vector4.zero);
             if (pass) Destroy(pass);
         }

@@ -281,9 +281,9 @@ namespace HelloWorldRoom.Editor
                     if (t2 >= 1 || !Visible(centre, point, centre.x < Fork ? 2 : 3, room)) continue;
                     float distance = Sqrt(dist2), facing = Max(0, -Vector3.Dot(normal,delta) / distance);
                     // Match PendantProfile and LampFalloff in TwoRoomsLight.cginc.
-                    float down = -delta.y / distance, rim = Clamp01((down + .29f) / .63f), d = Clamp01(down);
-                    float clear = Clamp01((distance - .38f) / .05f);
-                    float profile = rim*rim*(3-2*rim) * (.20f + .19f*d + .61f*d*d) * clear*clear*(3-2*clear);
+                    float down = -delta.y / distance, rim = Clamp01((down + .55f) / .55f), d = Clamp01(down);
+                    float clear = Clamp01((distance - .55f) / .15f);
+                    float profile = rim*rim*(3-2*rim) * (.46f + .56f*d) * clear*clear*(3-2*clear);
                     direct[3+j] += profile * facing * (1-t2*t2)*(1-t2*t2) / ((dist2+.04f)*samples*samples);
                 }
                 Vector3 r = point - bulb;

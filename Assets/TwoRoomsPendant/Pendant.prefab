@@ -102,7 +102,7 @@ Light:
   serializedVersion: 13
   m_Type: 2
   m_Color: {r: 1, g: 0.8755, b: 0.7629, a: 1}
-  m_Intensity: 6.4
+  m_Intensity: 4.6
   m_Range: 18
   m_SpotAngle: 30
   m_InnerSpotAngle: 21.80208
