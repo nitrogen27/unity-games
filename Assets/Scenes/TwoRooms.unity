@@ -2692,6 +2692,7 @@ GameObject:
   - component: {fileID: 1829389371}
   - component: {fileID: 1829389374}
   - component: {fileID: 1829389373}
+  - component: {fileID: 1829389375}
   m_Layer: 0
   m_Name: First Person Camera
   m_TagString: MainCamera
@@ -2805,6 +2806,23 @@ MonoBehaviour:
   glare: 0.06
   contrast: 1.05
   saturation: 1.2
+--- !u!114 &1829389375
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1829389369}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 4ccddc9109d51423d924c27104f5722a, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: Assembly-CSharp::HelloWorldRoom.TwoRoomsRayTracing
+  rayTracing: 0
+  key: 114
+  samples: 1
+  tracer: {fileID: 7200000, guid: 044fcea4f5c25455593cb581fd359c16, type: 3}
+  lighting: {fileID: 278965867}
 --- !u!1 &1868110877
 GameObject:
   m_ObjectHideFlags: 0

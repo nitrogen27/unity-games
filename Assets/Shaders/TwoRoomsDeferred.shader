@@ -25,6 +25,7 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
             #pragma multi_compile_lightpass
             #pragma multi_compile ___ UNITY_HDR_ON
             #pragma multi_compile _ TWO_ROOMS_LINEAR
+            #pragma multi_compile _ TWO_ROOMS_RAYS
             #pragma exclude_renderers nomrt
             #include "UnityCG.cginc"
             #include "UnityDeferredLibrary.cginc"
@@ -63,6 +64,10 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
             #else
 
             float _TwoRoomsFrame;
+            #if defined(TWO_ROOMS_RAYS)
+            // Visible part of the lamp and of the sun, see TwoRoomsRayTracing.
+            Texture2D<float4> _RayShadow;
+            #endif
 
             // The hue is display-encoded, the brightness scales linearly.
             float3 LightPower()
@@ -71,7 +76,7 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                 return peak * GammaToLinearSpace(_LightColor.rgb / peak);
             }
 
-            #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE) && defined(SHADOWS_CUBE_IN_DEPTH_TEX)
+            #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE) && defined(SHADOWS_CUBE_IN_DEPTH_TEX) && !defined(TWO_ROOMS_RAYS)
             #define LAMP_SHADOW 1
             // The comparison needs derivatives on the other APIs.
             #if defined(SHADER_API_METAL) || defined(SHADER_API_D3D11)
@@ -168,6 +173,9 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     half3 dir;
                     UnityDeferredCalculateLightParams(i, p, uv, dir, atten, fade);
                     l = s = dir;
+                    #if defined(TWO_ROOMS_RAYS) && (defined(DIRECTIONAL) || defined(DIRECTIONAL_COOKIE))
+                        atten = _RayShadow[uint2(i.pos.xy)].y;
+                    #endif
                 #endif
 
                 // The buffers hold display-encoded reflectance with the
@@ -189,7 +197,9 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     #if defined(POINT_COOKIE)
                         atten *= texCUBElod(_LightTexture0, float4(mul(unity_WorldToLight,float4(p,1)).xyz,0)).w;
                     #endif
-                    #if defined(LAMP_SHADOW)
+                    #if defined(TWO_ROOMS_RAYS)
+                        atten *= _RayShadow[uint2(i.pos.xy)].x;
+                    #elif defined(LAMP_SHADOW)
                         atten *= dot(n,l) > -.2 ? LampShadow(vec, n, i.pos.xy) : 0;
                     #endif
                     // Highlight of a sphere instead of a point.

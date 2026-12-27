@@ -31,6 +31,11 @@ namespace HelloWorldRoom
             new Vector4(.08105f, .11016f, .19993f), new Vector4(.01877f, .07639f, .08227f)
         };
 
+        // For TwoRoomsRayTracing, which lights its hits with the same values.
+        internal MaterialPropertyBlock Values => lighting;
+        internal Transform Leaf => leaf;
+        internal Renderer Fixture => fixture;
+
         private Material pass;
         private MaterialPropertyBlock emission, lighting;
         private RenderParams draw;

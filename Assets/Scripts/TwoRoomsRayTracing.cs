@@ -1,0 +1,336 @@
+using System.Linq;
+using UnityEngine;
+using UnityEngine.Experimental.Rendering;
+using UnityEngine.Rendering;
+
+namespace HelloWorldRoom
+{
+    // Optional ray tracing for the TwoRooms camera: shadows of the lamp and the
+    // sun, reflections and one bounce of diffuse light with the real geometry and
+    // any position of the door. Off, unsupported or without TwoRoomsFilm the
+    // scene keeps its ordinary lighting.
+    [DisallowMultipleComponent, RequireComponent(typeof(TwoRoomsFilm))]
+    public sealed class TwoRoomsRayTracing : MonoBehaviour
+    {
+        [SerializeField, Tooltip("Trace shadows, reflections and bounced light in Play mode")]
+        private bool rayTracing;
+        [SerializeField, Tooltip("Switches ray tracing in Play mode")]
+        private KeyCode key = KeyCode.R;
+        [SerializeField, Range(1, 8), Tooltip("Rays for the bounced light per 2x2 pixels in a frame")]
+        private int samples = 1;
+        [SerializeField] private ComputeShader tracer;
+        [SerializeField] private TwoRoomsLightScattering lighting;
+
+        private const string Keyword = "TWO_ROOMS_RAYS", Units = "TWO_ROOMS_RTX";
+        private const int ColourSize = 1024, Photons = 1024, Settling = 24, Settled = 192;
+
+        private static readonly int[] Vectors = Ids("_Beam", "_Window", "_Bars", "_Opening", "_Lamp", "_Tungsten", "_Daylight", "_Sky", "_Dust");
+        private static readonly int[] ViewNow = Ids("_RayEye", "_RayCorner", "_RayAcross", "_RayUpward"), ViewThen = Ids("_EyeThen", "_CornerThen", "_AcrossThen", "_UpwardThen");
+        private static readonly int[] New = Ids("_New0", "_New1"), Old = Ids("_Old0", "_Old1"), Out = Ids("_Out0", "_Out1");
+        private static readonly int Planes = Shader.PropertyToID("_RayPlanes"), PlanesThen = Shader.PropertyToID("_PlanesThen");
+
+        private Camera view;
+        private TwoRoomsFilm film;
+        private CommandBuffer commands;
+        private TwoRoomsRayScene scene;
+        private RenderTexture colours;
+        private GraphicsBuffer photons;
+        // Two frames of planes, shadows, light and reflections, and the targets
+        // in between.
+        private RenderTexture[] planes, shadows, shade, mirrors, mirror;
+        private RenderTexture[][] lights, bounce;
+        private int width, height, frame, turn;
+        private Matrix4x4 clipThen;
+        private Vector3[] viewThen;
+        private readonly Vector4[] valuesThen = new Vector4[Vectors.Length];
+        private float shiftThen;
+        private bool running, hardware;
+
+        private static int[] Ids(params string[] names) => names.Select(Shader.PropertyToID).ToArray();
+
+        private bool Supported => SystemInfo.supportsComputeShaders && tracer && lighting &&
+            SystemInfo.IsFormatSupported(GraphicsFormat.R32G32_UInt, GraphicsFormatUsage.LoadStore) &&
+            SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, GraphicsFormatUsage.LoadStore) &&
+            tracer.HasKernel("Light") && tracer.IsSupported(tracer.FindKernel("Light"));
+
+        private void Awake()
+        {
+            view = GetComponent<Camera>();
+            film = GetComponent<TwoRoomsFilm>();
+        }
+
+        private void Update()
+        {
+            if (Input.GetKeyDown(key)) rayTracing = !rayTracing;
+        }
+
+        private void OnPreRender()
+        {
+            if (rayTracing && !running && !Supported)
+            {
+                Debug.LogWarning("Ray tracing for TwoRooms needs compute shaders, its tracer and the lighting component. The ordinary lighting stays on.", this);
+                rayTracing = false;
+            }
+            if (!rayTracing || !film.isActiveAndEnabled || !lighting.isActiveAndEnabled || view.orthographic)
+            {
+                Stop();
+                return;
+            }
+            if (!running) Begin();
+            Record();
+            Shader.EnableKeyword(Keyword);
+        }
+
+        private void OnPostRender() => Shader.DisableKeyword(Keyword);
+
+        private void Begin()
+        {
+            running = true;
+            commands = new CommandBuffer { name = "TwoRooms rays" };
+            view.AddCommandBuffer(CameraEvent.BeforeLighting, commands);
+            if (scene == null) Load();
+            Debug.Log("TwoRooms ray tracing on: " + (hardware ? "ray tracing units of " : "compute shader on ") + SystemInfo.graphicsDeviceName + ".", this);
+        }
+
+        private void Stop()
+        {
+            if (!running) return;
+            running = false;
+            view.RemoveCommandBuffer(CameraEvent.BeforeLighting, commands);
+            commands.Release();
+            Release();
+            Debug.Log("TwoRooms ray tracing off.", this);
+        }
+
+        private void OnDisable()
+        {
+            Shader.DisableKeyword(Keyword);
+            Stop();
+            scene?.Dispose();
+            photons?.Dispose();
+            scene = null;
+            photons = null;
+            if (colours) Destroy(colours);
+        }
+
+        // The geometry is read once. Later only the leaf of the door moves.
+        private void Load()
+        {
+            // The ray tracing units of the graphics card, or the compute shader
+            // alone where the card or the graphics API does not offer them.
+            hardware = SystemInfo.supportsInlineRayTracing;
+            if (hardware)
+            {
+                tracer.EnableKeyword(Units);
+                hardware = tracer.IsSupported(tracer.FindKernel("Light"));
+            }
+            if (!hardware) tracer.DisableKeyword(Units);
+
+            var readable = FindObjectsByType<MeshRenderer>().Where(r => r.enabled && r.gameObject.scene == gameObject.scene &&
+                r.sharedMaterial && r.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
+                .ToLookup(r => r.GetComponent<MeshFilter>().sharedMesh.isReadable);
+            foreach (var renderer in readable[false])
+                Debug.LogWarning("Rays pass through " + renderer.name + ". Its mesh needs Read/Write in the import settings.", renderer);
+            scene = new TwoRoomsRayScene(readable[true], lighting.Leaf, lighting.Fixture, hardware);
+            photons = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 2 * Photons + 1, 32);
+
+            colours = new RenderTexture(ColourSize, ColourSize, 0, GraphicsFormat.B10G11R11_UFloatPack32)
+            {
+                name = "TwoRooms ray colours", dimension = TextureDimension.Tex2DArray, volumeDepth = Mathf.Max(1, scene.Materials.Count),
+                enableRandomWrite = true, useMipMap = true, autoGenerateMips = false, hideFlags = HideFlags.HideAndDontSave
+            };
+            colours.Create();
+            int kernel = tracer.FindKernel("Reflectances");
+            for (int i = 0; i < scene.Materials.Count; ++i)
+            {
+                var material = scene.Materials[i];
+                Texture Map(string name) => material.HasProperty(name) ? material.GetTexture(name) : null;
+                float Number(string name) => material.HasProperty(name) ? material.GetFloat(name) : 1;
+                var metal = Map("_MAHS") ?? Map("_MetallicGlossMap");
+                tracer.SetTexture(kernel, "_New0", material.mainTexture);
+                tracer.SetTexture(kernel, "_New1", metal ? metal : Texture2D.blackTexture);
+                tracer.SetTexture(kernel, "_OutColours", colours);
+                tracer.SetVector("_Tone", new Vector4(Number("_Reflectance"), Number("_Saturation"), i));
+                tracer.Dispatch(kernel, ColourSize / 8, ColourSize / 8, 1);
+            }
+            colours.GenerateMips();
+        }
+
+        private static RenderTexture Target(string name, GraphicsFormat format, int width, int height)
+        {
+            var texture = new RenderTexture(width, height, 0, format)
+            {
+                name = "TwoRooms ray " + name, enableRandomWrite = true, filterMode = FilterMode.Point,
+                wrapMode = TextureWrapMode.Clamp, hideFlags = HideFlags.HideAndDontSave
+            };
+            texture.Create();
+            return texture;
+        }
+
+        private void Allocate()
+        {
+            Release();
+            width = view.pixelWidth;
+            height = view.pixelHeight;
+            const GraphicsFormat Half4 = GraphicsFormat.R16G16B16A16_SFloat;
+            int w = (width + 1) / 2, h = (height + 1) / 2;
+            RenderTexture[] Pair(string name, GraphicsFormat format) => new[] { Target(name, format, width, height), Target(name, format, width, height) };
+            RenderTexture[] Halves(string name) => new[] { Target(name + " light", Half4, w, h), Target(name + " moment", Half4, w, h) };
+            planes = Pair("planes", GraphicsFormat.R32G32_UInt);
+            shadows = Pair("shadow history", Half4);
+            shade = Pair("shadows", Half4);
+            lights = new[] { Halves("history"), Halves("history") };
+            bounce = new[] { Halves("new"), Halves("new") };
+            mirrors = Pair("mirror history", Half4);
+            mirror = new[] { Target("mirror", Half4, w, h), Target("mirror hits", GraphicsFormat.R32G32B32A32_SFloat, w, h) };
+            // An empty history counts as no frames.
+            var active = RenderTexture.active;
+            foreach (var texture in shadows.Concat(lights[0]).Concat(lights[1]).Concat(mirrors).Concat(planes))
+            {
+                RenderTexture.active = texture;
+                GL.Clear(false, true, Color.clear);
+            }
+            RenderTexture.active = active;
+            viewThen = null;
+        }
+
+        private void Release()
+        {
+            if (planes == null) return;
+            foreach (var texture in planes.Concat(shadows).Concat(shade).Concat(lights[0]).Concat(lights[1]).Concat(bounce[0]).Concat(bounce[1]).Concat(mirrors).Concat(mirror))
+                Destroy(texture);
+            planes = null;
+        }
+
+        private void Record()
+        {
+            if (planes == null || width != view.pixelWidth || height != view.pixelHeight) Allocate();
+            commands.Clear();
+
+            // The light comes from the ordinary mode, the values are the same.
+            var block = lighting.Values;
+            float shift = lighting.Leaf.localPosition.x;
+            bool same = true;
+            for (int i = 0; i < Vectors.Length; ++i)
+            {
+                var value = block.GetVector(Vectors[i]);
+                commands.SetComputeVectorParam(tracer, Vectors[i], value);
+                same &= value.Equals(valuesThen[i]);
+                valuesThen[i] = value;
+            }
+            commands.SetComputeMatrixParam(tracer, "_LampSpace", block.GetMatrix("_LampSpace"));
+            commands.SetComputeFloatParam(tracer, "_Door", block.GetFloat("_Door"));
+            commands.SetComputeFloatParam(tracer, "_PatchInset", block.GetFloat("_PatchInset"));
+            commands.SetComputeFloatParam(tracer, "_LeafShift", shift);
+            // Another light starts the means again. While the door moves, old
+            // frames are soon forgotten.
+            commands.SetComputeFloatParam(tracer, "_Memory", !same ? 1 : shift != shiftThen ? Settling : Settled);
+            shiftThen = shift;
+
+            // Rays through the pixel centres, with the jitter of the TAA.
+            var lens = view.projectionMatrix;
+            var pose = view.cameraToWorldMatrix;
+            Vector3 Ray(float x, float y) => pose.MultiplyVector(new Vector3((x + lens.m02) / lens.m00, (y + lens.m12) / lens.m11, -1));
+            Vector3 corner = Ray(-1 + 1f / width, -1 + 1f / height);
+            var rays = new[] { view.transform.position, corner, Ray(-1 + 3f / width, -1 + 1f / height) - corner, Ray(-1 + 1f / width, -1 + 3f / height) - corner };
+            var clip = view.nonJitteredProjectionMatrix * view.worldToCameraMatrix;
+            bool first = viewThen == null;
+            for (int i = 0; i < 4; ++i)
+            {
+                commands.SetComputeVectorParam(tracer, ViewNow[i], rays[i]);
+                commands.SetGlobalVector(ViewNow[i], rays[i]);
+                commands.SetComputeVectorParam(tracer, ViewThen[i], first ? rays[i] : viewThen[i]);
+            }
+            commands.SetComputeMatrixParam(tracer, "_Now", clip);
+            commands.SetComputeMatrixParam(tracer, "_Then", first ? clip : clipThen);
+            viewThen = rays;
+            clipThen = clip;
+
+            float near = 1 / view.nearClipPlane, far = 1 / view.farClipPlane;
+            commands.SetComputeVectorParam(tracer, "_DepthScale", SystemInfo.usesReversedZBuffer ? new Vector2(near - far, far) : new Vector2(far - near, near));
+            commands.SetComputeIntParams(tracer, "_RaySize", width, height);
+            commands.SetComputeIntParam(tracer, "_RayFrame", frame);
+            commands.SetGlobalInt("_RayFrame", frame);
+            frame = (frame + 1) & 1023;
+            commands.SetComputeIntParam(tracer, "_Samples", samples);
+            scene.Slide(commands, shift);
+
+            turn = 1 - turn;
+            var plane = planes[turn];
+            int kernel = Kernel("Planes", plane);
+            commands.SetComputeTextureParam(tracer, kernel, "_Depth", BuiltinRenderTextureType.ResolvedDepth);
+            commands.SetComputeTextureParam(tracer, kernel, "_OutPlanes", plane);
+            Run(kernel, width, height);
+
+            Pass("Shadows", null, shade[..1], width, height);
+            Pass("ShadowHistory", shade[..1], shadows[turn..(turn + 1)], width, height, shadows[(1 - turn)..(2 - turn)]);
+            var from = shadows[turn];
+            for (int i = 0; i < 3; ++i)
+            {
+                commands.SetComputeIntParam(tracer, "_Stride", 1 << i);
+                Pass("ShadowFilter", new[] { from }, new[] { shade[i & 1] }, width, height);
+                from = shade[i & 1];
+            }
+            commands.SetGlobalTexture("_RayShadow", from);
+
+            int w = (width + 1) / 2, h = (height + 1) / 2;
+            kernel = Kernel("Photons", plane);
+            commands.SetComputeBufferParam(tracer, kernel, "_OutPhotons", photons);
+            commands.DispatchCompute(tracer, kernel, (2 * Photons + 64) / 64, 1, 1);
+            Pass("Light", null, bounce[0], w, h);
+            Pass("LightHistory", bounce[0], lights[turn], w, h, lights[1 - turn]);
+            var last = lights[turn];
+            for (int i = 0; i < 4; ++i)
+            {
+                commands.SetComputeIntParam(tracer, "_Stride", 1 << i);
+                Pass("LightFilter", last, bounce[i & 1], w, h);
+                last = bounce[i & 1];
+            }
+            Pass("Mirror", null, mirror, w, h);
+            Pass("MirrorHistory", mirror, mirrors[turn..(turn + 1)], width, height, mirrors[(1 - turn)..(2 - turn)]);
+            commands.SetGlobalTexture(Planes, plane);
+            commands.SetGlobalTexture("_RayLight", last[0]);
+            commands.SetGlobalTexture("_RayMoment", last[1]);
+            commands.SetGlobalTexture("_RayMirror", mirrors[turn]);
+        }
+
+        private int Kernel(string name, RenderTexture plane)
+        {
+            int kernel = tracer.FindKernel(name);
+            if (name == "Planes") return kernel;
+            commands.SetComputeTextureParam(tracer, kernel, Planes, plane);
+            commands.SetComputeTextureParam(tracer, kernel, PlanesThen, planes[1 - turn]);
+            commands.SetComputeTextureParam(tracer, kernel, "_Specular", BuiltinRenderTextureType.GBuffer1);
+            commands.SetComputeTextureParam(tracer, kernel, "_Relief", BuiltinRenderTextureType.GBuffer2);
+            if (name != "Shadows" && name != "Photons" && name != "Light" && name != "Mirror") return kernel;
+            if (name != "Photons") commands.SetComputeBufferParam(tracer, kernel, "_Photons", photons);
+            if (hardware) commands.SetRayTracingAccelerationStructure(tracer, kernel, "_RayAccel", scene.Hardware);
+            else
+            {
+                commands.SetComputeBufferParam(tracer, kernel, "_RayNodes", scene.Nodes);
+                commands.SetComputeIntParams(tracer, "_RayRoots", scene.LanternRoot, scene.LeafRoot);
+            }
+            commands.SetComputeBufferParam(tracer, kernel, "_RayTriangles", scene.Triangles);
+            commands.SetComputeBufferParam(tracer, kernel, "_RayLooks", scene.Looks);
+            commands.SetComputeTextureParam(tracer, kernel, "_RayColours", colours);
+            commands.SetComputeTextureParam(tracer, kernel, "_Transport", lighting.Values.GetTexture("_Transport"));
+            commands.SetComputeTextureParam(tracer, kernel, "_Distribution", lighting.Values.GetTexture("_Distribution"));
+            return kernel;
+        }
+
+        private void Pass(string name, RenderTexture[] input, RenderTexture[] output, int w, int h, RenderTexture[] past = null)
+        {
+            int kernel = Kernel(name, planes[turn]);
+            void Bind(int[] slots, RenderTexture[] textures)
+            {
+                for (int i = 0; textures != null && i < textures.Length; ++i) commands.SetComputeTextureParam(tracer, kernel, slots[i], textures[i]);
+            }
+            Bind(New, input);
+            Bind(Old, past);
+            Bind(Out, output);
+            Run(kernel, w, h);
+        }
+
+        private void Run(int kernel, int w, int h) => commands.DispatchCompute(tracer, kernel, (w + 7) / 8, (h + 7) / 8, 1);
+    }
+}

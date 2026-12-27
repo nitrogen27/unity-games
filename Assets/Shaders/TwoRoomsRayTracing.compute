@@ -1,0 +1,733 @@
+// Ray tracing for TwoRooms, driven by TwoRoomsRayTracing.cs.
+//
+// Reflectances  mean colours of the 4K materials for the surfaces that rays hit
+// Planes        distance and geometric normal of every pixel
+// Shadows       a ray per pixel to the glass of the lamp and to the sun's disc
+// Photons       points that the sun and the lamp light directly
+// Light         per 2x2 pixels a diffuse ray, a ray to a photon and to the window
+// Mirror        per 2x2 pixels a ray of the glossy reflection
+// *History      running mean over the earlier frames, followed in world space
+// *Filter       edge-aware blur that narrows while the history grows
+//
+// A hit is lit by the lamp and the sun with rays of its own, the bounces after
+// that come from the solved light transfer. Everything is linear radiance.
+#pragma kernel Reflectances
+#pragma kernel Planes
+#pragma kernel Shadows
+#pragma kernel ShadowHistory
+#pragma kernel ShadowFilter
+#pragma kernel Photons
+#pragma kernel Light
+#pragma kernel LightHistory
+#pragma kernel LightFilter
+#pragma kernel Mirror
+#pragma kernel MirrorHistory
+#pragma multi_compile _ TWO_ROOMS_RTX
+#pragma require inlineraytracing : TWO_ROOMS_RTX
+
+#include "UnityCG.cginc"
+#include "TwoRoomsTransfer.cginc"
+#include "TwoRoomsRays.cginc"
+
+uint2 _RaySize;                 // full resolution
+uint _Samples, _Stride;
+float _Memory;                  // longest history in frames
+float2 _DepthScale;             // raw depth to one over metres
+float4x4 _Now, _Then;           // world to clip space, this and the previous frame
+float3 _EyeThen, _CornerThen, _AcrossThen, _UpwardThen;
+
+Texture2D<float> _Depth;
+Texture2D<float4> _Specular, _Relief;
+Texture2D<uint2> _RayPlanes, _PlanesThen;
+Texture2D<float4> _New0, _New1, _Old0, _Old1;
+RWTexture2D<uint2> _OutPlanes;
+RWTexture2D<float4> _Out0, _Out1;
+Texture2DArray<float4> _RayColours;
+SamplerState sampler_LinearRepeat;
+RWTexture2DArray<float4> _OutColours;
+float3 _Tone;                   // gain, saturation and layer of a material
+
+float3 Position(int2 px, float z) { return _RayEye + PixelRay(px)*z; }
+
+// ---------------------------------------------------------------- random numbers
+
+float Random(inout uint seed)
+{
+    seed = seed*747796405u + 2891336453u;
+    uint w = ((seed >> ((seed >> 28)+4)) ^ seed) * 277803737u;
+    return ((w >> 22) ^ w) * 2.3283062e-10;
+}
+
+// To the steps of the half floats in the histories. They cut the rest off, which
+// would darken a long mean. Rounding at random keeps it. An invalid number would
+// stay in the mean for good and spread, its pixel starts again.
+float4 Rounded(float4 v, uint2 px)
+{
+    if (any((asuint(v) & 0x7fffffff) >= 0x7f800000)) v = 0;
+    uint seed = (px.x*1973u + px.y*9277u + _RayFrame*26699u) | 1;
+    float4 unit = exp2(floor(log2(max(abs(v),6.2e-5)))-10);
+    return floor(v/unit + Random(seed)) * unit;
+}
+
+// ---------------------------------------------------------------- light sources
+
+// Irradiance of the lamp over pi for a surface that faces it.
+float3 LampLight(float3 p, out float3 l, out float distance)
+{
+    float3 w = p-_Lamp.xyz;
+    float r2 = max(1e-4,dot(w,w));
+    distance = sqrt(r2);
+    l = -w/distance;
+    return _Tungsten * (Distribution(w) * LampFalloff(r2,1/Square(_Lamp.w)) * smoothstep(.27,.37,distance));
+}
+
+// A point of the glass seen from the direction l. Denser in the middle, where
+// the opal glass is brightest, like the shadow of the ordinary mode.
+float3 LampPoint(float3 l, float2 xi)
+{
+    float3 u = normalize(cross(l,float3(0,1,0)) + float3(1e-4,0,0)), v = cross(u,l);
+    float s, c;
+    sincos(6.2831853*xi.x, s, c);
+    float2 d = 1.12*pow(xi.y,.72) * LampSize * float2(c,s);
+    return _Lamp.xyz + u*d.x + v*d.y;
+}
+
+float3 SunDirection() { return normalize(float3(-1,-_Beam.yz)); }
+
+float3 SunRay(float2 xi)
+{
+    float3 d = SunDirection(), u, v;
+    Frame(d,u,v);
+    float s, c;
+    sincos(6.2831853*xi.x, s, c);
+    return normalize(d + (u*c + v*s) * (.00465*sqrt(xi.y)));
+}
+
+// Only this oblique prism behind the window can receive the sun.
+bool InBeam(float3 p)
+{
+    float2 q = p.yz - (p.x-_Beam.x)*_Beam.yz;
+    return p.x < _Beam.w+.3 || (all(q > _Window.xz-.1) && all(q < _Window.yw+.1));
+}
+
+// ---------------------------------------------------------------- hits
+
+struct Spot
+{
+    float3 p, n, colour;
+    uint kind;          // 0x100 lantern, 0x200 its glass
+};
+
+// spread: width of the ray cone per metre.
+Spot Look(Hit hit, float3 o, float3 d, float spread)
+{
+    RayTriangle k = _RayTriangles[hit.id];
+    uint4 look = _RayLooks[hit.id];
+    float3 b = float3(1-hit.uv.x-hit.uv.y,hit.uv);
+    Spot spot;
+    spot.p = o+d*hit.t;
+    spot.n = normalize(b.x*UnpackDirection(asuint(k.p.w)) + b.y*UnpackDirection(asuint(k.e1.w)) + b.z*UnpackDirection(asuint(k.e2.w)));
+    if (dot(spot.n,d) > 0) spot.n = -spot.n;
+    spot.kind = look.w;
+    if ((look.w & 0xff) == 0xff) spot.colour = f16tof32(uint3(look.x, look.x >> 16, look.y));
+    else
+    {
+        float2 uv = b.x*f16tof32(uint2(look.x, look.x >> 16)) + b.y*f16tof32(uint2(look.y, look.y >> 16)) + b.z*f16tof32(uint2(look.z, look.z >> 16));
+        // The textures have about 1024 texels for six metres.
+        spot.colour = _RayColours.SampleLevel(sampler_LinearRepeat, float3(uv,look.w & 0xff), log2(max(1,170*spread*hit.t))).rgb;
+    }
+    return spot;
+}
+
+// Points that receive direct light. A pixel picks a few of them, so small bright
+// spots do not depend on being found by chance.
+struct Photon
+{
+    float3 p;
+    uint n;
+    float3 power;       // reflected flux over pi
+    float density;      // photons per square metre here, for one photon
+};
+static const uint PhotonGrid = 32, PhotonCount = PhotonGrid*PhotonGrid, Picks = 4;
+StructuredBuffer<Photon> _Photons;
+RWStructuredBuffer<Photon> _OutPhotons;
+
+float SunSection() { return (_Window.y-_Window.x)*(_Window.w-_Window.z)*abs(SunDirection().x); }
+// Steradians of a sphere times the mean of the lamp's distribution.
+float LampSphere() { return _Photons[2*PhotonCount].density; }
+
+// Radiance that leaves the spot. chance: density of the diffuse ray that found
+// it, for the balance with the photons, or 0 for mirror rays.
+float3 SpotLight(Spot spot, float3 d, float chance, inout uint seed)
+{
+    float3 rho, own = 0, q = spot.p+spot.n*.002, l;
+    float2 at = Patch(spot.p,spot.n,rho);
+    float4 sky = Transfer(at,4);
+    float3 sum = _Tungsten*Transfer(at,0).rgb + _Daylight*Transfer(at,2).rgb + _Sky*(sky.rgb+sky.a);
+    if (!(spot.kind & 0x100))
+    {
+        float distance;
+        float3 lamp = LampLight(spot.p,l,distance), day = SunDirection();
+        float nl = saturate(dot(spot.n,l));
+        if (chance > 0) lamp *= chance/(chance + Picks*Distribution(-l)*nl/(LampSphere()*distance*distance));
+        lamp *= nl;
+        if (max(lamp.r,max(lamp.g,lamp.b)) > .0005)
+        {
+            float3 to = LampPoint(l, float2(Random(seed),Random(seed)))-q;
+            float reach = length(to);
+            if (!Blocked(q,to/reach,reach)) sum += lamp;
+        }
+        nl = dot(spot.n,day);
+        if (nl > 0 && _Daylight.g > 0 && InBeam(spot.p) && !Blocked(q,day,16))
+            sum += _Daylight * (nl * (chance > 0 ? chance/(chance + Picks*nl/SunSection()) : 1));
+    }
+    else if (chance <= 0 && !(spot.kind & 0x200))
+    {
+        // The bulb lights the metal of the lantern, see TwoRoomsLantern.shader.
+        // Diffuse rays leave that out, its light already comes from the lamp. The
+        // glass in a reflection is the highlight of the lamp.
+        l = spot.p-_Lamp.xyz;
+        own = _Tungsten * spot.colour*(.9/(1+19*dot(l,l)));
+    }
+    return spot.colour*sum + own;
+}
+
+[numthreads(64,1,1)] void Photons(uint id : SV_DispatchThreadID)
+{
+    Photon photon;
+    photon.p = 0;
+    photon.n = 0;
+    photon.power = 0;
+    photon.density = 0;
+    if (id > 2*PhotonCount) return;
+    uint seed = (id*9277u + _RayFrame*26699u) | 1;
+    float2 xi = float2(Random(seed),Random(seed));
+    if (id < PhotonCount)
+    {
+        // The sun through the window, from a point outside.
+        if (_Daylight.g > 0)
+        {
+            float2 q = (float2(id % PhotonGrid, id / PhotonGrid) + xi) / PhotonGrid;
+            float3 d = -SunDirection(), o = float3(_Beam.x,lerp(_Window.xz,_Window.yw,q)) - d;
+            Hit hit = Trace(o,d,40,false,false);
+            if (hit.id != Miss)
+            {
+                Spot spot = Look(hit,o,d,.25);
+                photon.p = spot.p;
+                photon.n = PackDirection(spot.n);
+                photon.power = spot.colour*_Daylight*SunSection();
+                photon.density = max(1e-6,-dot(spot.n,d)/SunSection());
+            }
+        }
+    }
+    else
+    {
+        // Directions of the lamp in proportion to its distribution.
+        const uint Rings = 16, Sectors = 16;
+        float total = 0;
+        uint i;
+        for (i = 0; i < Rings*Sectors; ++i)
+        {
+            float z = 2*(i/Sectors+.5)/Rings-1, a = 6.2831853*(i%Sectors+.5)/Sectors, r = sqrt(1-z*z);
+            total += Distribution(float3(r*cos(a),z,r*sin(a))) + .002;
+        }
+        if (id == 2*PhotonCount) photon.density = 12.566371*total/(Rings*Sectors);
+        else if (_Tungsten.r > 0)
+        {
+            float left = total*(id-PhotonCount+xi.x)/PhotonCount, part = 0;
+            for (i = 0; i < Rings*Sectors; ++i)
+            {
+                float z = 2*(i/Sectors+.5)/Rings-1, a = 6.2831853*(i%Sectors+.5)/Sectors, r = sqrt(1-z*z);
+                part = Distribution(float3(r*cos(a),z,r*sin(a))) + .002;
+                if (left < part || i == Rings*Sectors-1) break;
+                left -= part;
+            }
+            float z = 2*(i/Sectors+xi.y)/Rings-1, a = 6.2831853*(i%Sectors+Random(seed))/Sectors, r = sqrt(max(0,1-z*z));
+            float3 d = float3(r*cos(a),z,r*sin(a)), l;
+            Hit hit = Trace(_Lamp.xyz,d,40,false,false);
+            if (hit.id != Miss)
+            {
+                Spot spot = Look(hit,_Lamp.xyz,d,.25);
+                float distance, chance = part/total * Rings*Sectors/12.566371;
+                photon.p = spot.p;
+                photon.n = PackDirection(spot.n);
+                photon.power = spot.colour*LampLight(spot.p,l,distance)*(hit.t*hit.t/chance);
+                photon.density = max(1e-6,-dot(spot.n,d)*Distribution(d)/(12.566371*total/(Rings*Sectors)*hit.t*hit.t));
+            }
+        }
+    }
+    _OutPhotons[id] = photon;
+}
+
+// ---------------------------------------------------------------- surfaces
+
+[numthreads(8,8,1)] void Reflectances(uint2 id : SV_DispatchThreadID)
+{
+    // Total reflectance: diffuse colour and the colour of the metal.
+    float4 base = _New0.SampleLevel(sampler_LinearRepeat, (id+.5)/1024, 2);
+    float metal = _New1.SampleLevel(sampler_LinearRepeat, (id+.5)/1024, 2).r;
+    float3 c = GammaToLinearSpace(base.rgb);
+    c = min(.9, lerp(dot(c,float3(.2126,.7152,.0722)), c, _Tone.y) * _Tone.x);
+    _OutColours[uint3(id,_Tone.z)] = float4(c * lerp(.96,1,metal), 1);
+}
+
+float Metres(float raw) { return 1/(raw*_DepthScale.x + _DepthScale.y); }
+
+[numthreads(8,8,1)] void Planes(int2 px : SV_DispatchThreadID)
+{
+    if (any(px >= (int2)_RaySize)) return;
+    float raw = _Depth[px], z = Metres(raw);
+    // Differences on the side where the surface continues in a plane.
+    float4 x = float4(_Depth[px+int2(-1,0)],_Depth[px+int2(1,0)],_Depth[px+int2(-2,0)],_Depth[px+int2(2,0)]);
+    float4 y = float4(_Depth[px+int2(0,-1)],_Depth[px+int2(0,1)],_Depth[px+int2(0,-2)],_Depth[px+int2(0,2)]);
+    float2 ex = abs(2*x.xy-x.zw-raw), ey = abs(2*y.xy-y.zw-raw);
+    float3 c = PixelRay(px)*z;
+    float3 dx = ex.x < ex.y ? c-PixelRay(px+int2(-1,0))*Metres(x.x) : PixelRay(px+int2(1,0))*Metres(x.y)-c;
+    float3 dy = ey.x < ey.y ? c-PixelRay(px+int2(0,-1))*Metres(y.x) : PixelRay(px+int2(0,1))*Metres(y.y)-c;
+    float3 n = normalize(cross(dx,dy));
+    if (dot(n,c) > 0) n = -n;
+    _OutPlanes[px] = uint2(asuint(z),PackDirection(n));
+}
+
+// ---------------------------------------------------------------- shadows
+
+[numthreads(8,8,1)] void Shadows(uint2 px : SV_DispatchThreadID)
+{
+    if (any(px >= _RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x);
+    float4 result = 0;
+    if (z < Outside)
+    {
+        float3 p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z), l;
+        float distance;
+        float3 lamp = LampLight(p,l,distance);
+        if (dot(n,l) > 0)
+        {
+            result.x = 1;
+            if (max(lamp.r,max(lamp.g,lamp.b)) > 1e-4)
+            {
+                float3 to = LampPoint(l, Sequence(px,_RayFrame,0))-q;
+                float reach = length(to);
+                Hit hit = Trace(q,to/reach,reach,true,false);
+                if (hit.id != Miss) result = float4(0, 0, 2*LampSize.x*hit.t/max(.1,reach-hit.t), 0);
+            }
+        }
+        float3 day = SunRay(Sequence(px,_RayFrame,1));
+        if (dot(n,day) > 0 && InBeam(p))
+        {
+            Hit hit = Trace(q,day,16,true,false);
+            result.y = hit.id == Miss;
+            if (hit.id != Miss) result.z = max(result.z,.0093*hit.t);
+        }
+    }
+    _Out0[px] = result;
+}
+
+// Pixel of the previous frame that showed the world position p, relative to
+// where this frame shows it. In steps of 1/256 pixel a still camera reads its
+// own pixel exactly and the whole and the broken part of a sum always agree.
+float2 Motion(float3 p)
+{
+    float4 a = mul(_Then,float4(p,1)), b = mul(_Now,float4(p,1));
+    return round((a.xy/a.w - b.xy/b.w) * 128*_RaySize) / 256;
+}
+
+// Does the pixel of the previous frame lie in the plane of this surface? None
+// does in the first frame of another light.
+bool Same(int2 px, float3 p, float3 n, float z)
+{
+    bool inside = _Memory > 1 && all(px >= 0) && all(px < (int2)_RaySize);
+    uint2 plane = _PlanesThen[clamp(px,0,(int2)_RaySize-1)];
+    float3 then = _EyeThen + (_CornerThen + px.x*_AcrossThen + px.y*_UpwardThen)*asfloat(plane.x);
+    return inside && abs(dot(n,then-p)) < .003+.003*z && dot(n,UnpackDirection(plane.y)) > .8;
+}
+
+[numthreads(8,8,1)] void ShadowHistory(int2 px : SV_DispatchThreadID)
+{
+    if (any(px >= (int2)_RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x);
+    float4 now = _New0[px], past = 0;
+    if (z < Outside)
+    {
+        float3 p = Position(px,z), n = UnpackDirection(plane.y);
+        float2 at = px + Motion(p);
+        int2 corner = (int2)floor(at);
+        float2 f = at-corner;
+        float sum = 0;
+        for (uint k = 0; k < 4; ++k)
+        {
+            int2 o = int2(k & 1, k >> 1), q = corner+o;
+            float2 w = lerp(1-f,f,o);
+            if (w.x*w.y < .001 || !Same(q,p,n,z)) continue;
+            past += w.x*w.y*_Old0[q];
+            sum += w.x*w.y;
+        }
+        // Thin parts move in and out of the pixel with the jitter of the TAA.
+        for (uint j = 0; j < 9 && sum == 0; ++j)
+        {
+            int2 q = (int2)round(at) + int2(j % 3, j / 3) - 1;
+            if (!Same(q,p,n,z)) continue;
+            past = _Old0[q];
+            sum = 1;
+        }
+        past = sum > 0 ? past/sum : 0;
+        if (_Memory < 32 && past.w > 0)
+        {
+            // The leaf is moving: history may not leave what is visible around.
+            float2 mean = 0, square = 0;
+            for (uint i = 0; i < 25; ++i)
+            {
+                float2 v = _New0[clamp(px + 2*(int2(i % 5, i / 5) - 2), 0, (int2)_RaySize-1)].xy;
+                mean += v/25;
+                square += v*v/25;
+            }
+            float2 s = sqrt(max(0,square-mean*mean));
+            past.xy = clamp(past.xy,mean-s,mean+s);
+        }
+    }
+    float age = min(past.w+1, _Memory < 32 ? 8 : _Memory);
+    float4 result = lerp(past,now,1/age);
+    // Width of the penumbra, known only from the blocked rays.
+    result.z = now.z > 0 ? (past.z > 0 ? lerp(past.z,now.z,max(.1,1/age)) : now.z) : past.z;
+    result.w = age;
+    _Out0[px] = Rounded(result,px);
+}
+
+[numthreads(8,8,1)] void ShadowFilter(int2 px : SV_DispatchThreadID)
+{
+    if (any(px >= (int2)_RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x);
+    float4 centre = _New0[px], near[8];
+    int2 at[8];
+    bool same = true;
+    uint k;
+    for (k = 0; k < 8; ++k)
+    {
+        uint i = k < 4 ? k : k+1;
+        at[k] = clamp(px + (int2(i % 3, i / 3) - 1)*(int)_Stride, 0, (int2)_RaySize-1);
+        near[k] = _New0[at[k]];
+        same = same && all(near[k].xy == centre.xy);
+    }
+    // Most pixels are lit or in shadow like everything around them.
+    if (z < Outside && !same)
+    {
+        float3 p = Position(px,z), n = UnpackDirection(plane.y), sum = float3(centre.xy,1);
+        float width = centre.z*4, known = centre.z > 0 ? 4 : 0;
+        float2 gap[8];
+        for (k = 0; k < 8; ++k)
+        {
+            uint2 other = _RayPlanes[at[k]];
+            float3 d = Position(at[k],asfloat(other.x))-p;
+            gap[k] = float2(dot(d,d), abs(dot(n,d)) < .002+.002*z && dot(n,UnpackDirection(other.y)) > .9 ? (k == 1 || k == 3 || k == 4 || k == 6 ? .5 : .25) : 0);
+            if (near[k].z > 0 && gap[k].y > 0)
+            {
+                width += near[k].z;
+                known += 1;
+            }
+        }
+        if (known > 0)
+        {
+            // A fraction of the penumbra, less when many frames are averaged.
+            float radius = .3*width/known * lerp(1,.12,saturate((centre.w-1)/48));
+            for (k = 0; k < 8; ++k)
+            {
+                float w = gap[k].y * exp(-gap[k].x/max(1e-8,2*radius*radius));
+                sum += float3(near[k].xy,1)*w;
+            }
+            centre = float4(sum.xy/sum.z, width/known, centre.w);
+        }
+    }
+    _Out0[px] = centre;
+}
+
+// ---------------------------------------------------------------- reflected light
+
+// 0: diffuse irradiance over pi, visibility of the window
+// 1: mean direction of that light weighted by its luminance
+[numthreads(8,8,1)] void Light(uint2 cell : SV_DispatchThreadID)
+{
+    uint2 px = cell*2;
+    if (any(px >= _RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x);
+    float4 light = 0;
+    float3 moment = 0;
+    if (z < Outside)
+    {
+        float3 p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z);
+        uint seed = (px.x*1973u + px.y*9277u + _RayFrame*26699u) | 1;
+        float4 window = VisibleWindow(p);
+        float2 size = max(0,window.yw-window.xz);
+        bool open = size.x*size.y > 0 && (p.z > 0 || _Door > 0);
+        for (uint s = 0; s < _Samples; ++s)
+        {
+            uint turn = _RayFrame*_Samples + s;
+            // Cosine-weighted: a point of the unit sphere on top of the plane.
+            float2 xi = Sequence(cell,turn,2);
+            float c = 1-2*xi.y, r = sqrt(max(0,1-c*c)), sn, cs;
+            sincos(6.2831853*xi.x, sn, cs);
+            float3 d = normalize(n*1.0001 + float3(r*cs,r*sn,c));
+            Hit hit = Trace(q,d,40,false,true);
+            if (hit.id != Miss)
+            {
+                Spot spot = Look(hit,q,d,.25);
+                float3 l = SpotLight(spot, d, max(1e-6,-dot(n,d)*dot(spot.n,d)/(UNITY_PI*hit.t*hit.t)), seed);
+                light.rgb += l;
+                moment += d*Luminance(l);
+            }
+
+            // One of a few photons, chosen by what it would contribute.
+            float total = 0, share = 0;
+            float3 chosen = 0, to = 0;
+            for (uint i = 0; i < 2*Picks; ++i)
+            {
+                xi = Sequence(cell, turn*Picks + (i >> 1), 5 + (i & 1));
+                uint2 g = min((uint2)(xi*PhotonGrid),PhotonGrid-1);
+                Photon photon = _Photons[(i & 1)*PhotonCount + g.y*PhotonGrid + g.x];
+                float3 w = photon.p-q;
+                // Its light is off, or a closed door separates the rooms.
+                if (photon.density <= 0 || (_Door <= 0 && photon.p.z*p.z < 0)) continue;
+                float r2 = max(1e-6,dot(w,w)), geometry = saturate(dot(n,w))*saturate(-dot(UnpackDirection(photon.n),w))/(UNITY_PI*r2*r2);
+                float3 l = photon.power * (geometry*photon.density/(Picks*photon.density+geometry));
+                float value = Luminance(l) * max(.05,Portal(p,photon.p,.1));
+                total += value;
+                if (value > 0 && Random(seed)*total < value)
+                {
+                    chosen = l;
+                    share = value;
+                    to = w;
+                }
+            }
+            if (share > 0)
+            {
+                float reach = length(to);
+                d = to/reach;
+                if (!Blocked(q,d,reach-.004))
+                {
+                    chosen *= total/share;
+                    light.rgb += chosen;
+                    moment += d*Luminance(chosen);
+                }
+            }
+
+            if (open)
+            {
+                // Up to the bars, their mean shading is part of WindowReturn.
+                xi = Sequence(cell,turn,3);
+                to = float3(_Beam.x+.045, window.x+xi.x*size.x, window.z+xi.y*size.y)-q;
+                float reach = length(to);
+                light.a += dot(n,to) > 0 && !Blocked(q,to/reach,reach);
+            }
+        }
+        light /= _Samples;
+        moment /= _Samples;
+    }
+    _Out0[cell] = light;
+    _Out1[cell] = float4(moment,0);
+}
+
+[numthreads(8,8,1)] void LightHistory(int2 cell : SV_DispatchThreadID)
+{
+    int2 px = cell*2;
+    if (any(px >= (int2)_RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x);
+    float4 light = 0, moment = 0;
+    if (z < Outside)
+    {
+        float3 p = Position(px,z), n = UnpackDirection(plane.y);
+        float2 at = cell + .5*Motion(p), f = frac(at);
+        int2 corner = (int2)floor(at);
+        float sum = 0;
+        uint k;
+        for (k = 0; k < 4; ++k)
+        {
+            int2 o = int2(k & 1, k >> 1), q = corner+o;
+            float2 w = lerp(1-f,f,o);
+            if (w.x*w.y < .001 || !Same(2*q,p,n,z)) continue;
+            light += w.x*w.y*_Old0[q];
+            moment += w.x*w.y*_Old1[q];
+            sum += w.x*w.y;
+        }
+        for (k = 0; k < 9 && sum == 0; ++k)
+        {
+            int2 q = (int2)round(at) + int2(k % 3, k / 3) - 1;
+            if (!Same(2*q,p,n,z)) continue;
+            light = _Old0[q];
+            moment = _Old1[q];
+            sum = 1;
+        }
+        light = sum > 0 ? light/sum : 0;
+        moment = sum > 0 ? moment/sum : 0;
+        if (_Memory < 32 && moment.w > 0)
+        {
+            // The leaf is moving, see ShadowHistory.
+            float mean = 0, square = 0;
+            for (k = 0; k < 25; ++k)
+            {
+                float v = _New0[clamp(cell + int2(k % 5, k / 5) - 2, 0, ((int2)_RaySize-1) >> 1)].a;
+                mean += v/25;
+                square += v*v/25;
+            }
+            float s = sqrt(max(0,square-mean*mean));
+            light.a = clamp(light.a,mean-s,mean+s);
+        }
+    }
+    float age = min(moment.w+1,_Memory);
+    _Out0[cell] = Rounded(lerp(light,_New0[cell],1/age), cell);
+    _Out1[cell] = Rounded(float4(lerp(moment.xyz,_New1[cell].xyz,1/age),age), cell);
+}
+
+[numthreads(8,8,1)] void LightFilter(int2 cell : SV_DispatchThreadID)
+{
+    int2 px = cell*2;
+    if (any(px >= (int2)_RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x);
+    float4 centre = _New0[cell], light = centre, moment = _New1[cell];
+    if (z < Outside)
+    {
+        float3 p = Position(px,z), n = UnpackDirection(plane.y);
+        int2 last = ((int2)_RaySize-1) >> 1;
+        // World radius of the blur: wide for the first frames, then a few pixels.
+        float pixel = 2*length(_RayAcross)*z;
+        float radius = lerp(max(.4,6*pixel), 2.5*pixel, saturate(sqrt((moment.w-1)/64)));
+        float sum = 1;
+        // The long steps are only needed while the blur is wide.
+        for (uint k = 0; k < 9 && _Stride*pixel < 2.5*radius; ++k)
+        {
+            if (k == 4) continue;
+            int2 o = int2(k % 3, k / 3) - 1, q = clamp(cell+o*(int)_Stride,0,last);
+            uint2 other = _RayPlanes[2*q];
+            float3 d = Position(2*q,asfloat(other.x))-p;
+            if (abs(dot(n,d)) > .003+.004*z || dot(n,UnpackDirection(other.y)) < .85) continue;
+            // Differences beyond the noise of so many frames are shadows.
+            float4 there = _New0[q];
+            float a = Luminance(centre.rgb), b = Luminance(there.rgb), share = saturate(.5*(centre.a+there.a));
+            float gap = abs(a-b)/(a+b+1e-6)*sqrt(moment.w) + abs(centre.a-there.a)/(2*sqrt(share*(1-share)/moment.w)+.02);
+            float w = (o.x && o.y ? .25 : .5) * exp(-dot(d,d)/(2*radius*radius) - gap);
+            light += w*there;
+            moment.xyz += w*_New1[q].xyz;
+            sum += w;
+        }
+        light /= sum;
+        moment.xyz /= sum;
+    }
+    _Out0[cell] = light;
+    _Out1[cell] = moment;
+}
+
+// ---------------------------------------------------------------- reflections
+
+// Beyond this roughness a reflection equals the light around the surface.
+static const float Dull = .65;
+
+// 0: reflected radiance   1: where it comes from, density of the ray
+[numthreads(8,8,1)] void Mirror(uint2 cell : SV_DispatchThreadID)
+{
+    // Another pixel of the four in every frame.
+    uint turn = (_RayFrame + cell.x + 2*cell.y) & 3;
+    uint2 px = min(cell*2 + uint2(turn & 1, (turn >> 1) ^ (turn & 1)), _RaySize-1);
+    if (any(cell*2 >= _RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x), rough = 1-_Specular[px].a;
+    float4 mirror = 0, from = 0;
+    if (z < Outside && rough < Dull)
+    {
+        float3 ray = normalize(PixelRay(px)), p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z);
+        float3 relief = normalize(_Relief[px].rgb*2-1);
+        float a = max(.002,rough*rough);
+        uint seed = (px.x*1973u + px.y*9277u + _RayFrame*26699u) | 1;
+        float3 h = Facet(-ray,relief,a,Sequence(cell,_RayFrame,4)), d = reflect(ray,h);
+        if (dot(d,n) > 0)
+        {
+            // The scattering shader adds the sky behind the open window.
+            Hit hit = Trace(q,d,40,false,true);
+            float ahead, open = WindowAhead(p,d,0,ahead), reach = hit.id == Miss ? ahead : hit.t;
+            if (hit.id != Miss) mirror.rgb = SpotLight(Look(hit,q,d,length(_RayAcross)+.5*a), d, 0, seed);
+            else mirror.rgb = _Sky * ((1-smoothstep(.15,.4,rough))*(1-open));
+            if (Shafts(p,d)) mirror.rgb = mirror.rgb*Transmission(p.z,p.z+d.z*reach,reach) + ShaftRadiance(p,d,reach,12);
+            from = float4(q+d*reach, Density(relief,-ray,h,a));
+        }
+    }
+    _Out0[cell] = mirror;
+    _Out1[cell] = from;
+}
+
+// Every pixel weighs the rays around it with its own relief and roughness.
+// Stachowiak 2015, "Stochastic screen-space reflections".
+[numthreads(8,8,1)] void MirrorHistory(int2 px : SV_DispatchThreadID)
+{
+    if (any(px >= (int2)_RaySize)) return;
+    uint2 plane = _RayPlanes[px];
+    float z = asfloat(plane.x), rough = 1-_Specular[px].a;
+    float4 result = 0;
+    if (z < Outside && rough < Dull)
+    {
+        static const int2 Around[9] = { int2(0,0), int2(-1,0), int2(1,0), int2(0,-1), int2(0,1), int2(-1,-1), int2(1,1), int2(1,-1), int2(-1,1) };
+        float3 p = Position(px,z), n = UnpackDirection(plane.y), v = -normalize(PixelRay(px));
+        float3 relief = normalize(_Relief[px].rgb*2-1);
+        float a = max(.002,rough*rough), a2 = a*a, nv = max(1e-3,dot(relief,v)), sv = Smith(nv,a2);
+        int2 cell = px >> 1, last = ((int2)_RaySize-1) >> 1;
+        float4 sum = 0;
+        float weight = 0, count = 0, total = 0, peak = 0;
+        for (uint k = 0; k < 9; ++k)
+        {
+            int2 q = clamp(cell+Around[k],0,last);
+            float4 from = _New1[q];
+            if (from.w <= 0) continue;
+            float3 light = _New0[q].rgb;
+            float size = Luminance(light);
+            count += 1;
+            total += size;
+            peak = max(peak,size);
+            uint2 other = _RayPlanes[2*q];
+            if (abs(dot(n,Position(2*q,asfloat(other.x))-p)) > .004+.004*z) continue;
+            float3 l = from.xyz-p;
+            float reach = length(l);
+            l /= reach;
+            float nl = dot(relief,l), nh = saturate(dot(relief,normalize(l+v)));
+            if (nl <= 0 || dot(n,l) <= 0) continue;
+            float w = nl * a2/(UNITY_PI*Square(nh*nh*(a2-1)+1)) * .5/(nl*sv+nv*Smith(nl,a2));
+            w = min(4, w/from.w);
+            sum += w*float4(light,reach);
+            weight += w;
+        }
+
+        // A reflection moves with the image behind the surface.
+        float depth = weight > 0 ? sum.w/weight : 0;
+        float2 shift = Motion(p - v*depth*(1-rough)), at = px+shift, f = frac(at);
+        int2 corner = (int2)floor(at);
+        float4 past = 0;
+        float found = 0;
+        for (uint j = 0; j < 4; ++j)
+        {
+            int2 o = int2(j & 1, j >> 1), q = corner+o;
+            float2 w = lerp(1-f,f,o);
+            if (w.x*w.y < .001 || !Same(q,p,n,z)) continue;
+            past += w.x*w.y*_Old0[q];
+            found += w.x*w.y;
+        }
+        // Thin parts, see ShadowHistory.
+        for (uint i = 0; i < 9 && found < .05; ++i)
+        {
+            int2 q = (int2)round(at) + int2(i % 3, i / 3) - 1;
+            if (!Same(q,p,n,z)) continue;
+            past = _Old0[q];
+            found = 1;
+        }
+        past = found > 0 ? past/found : 0;
+        // A rare bright ray may lift the mean only step by step.
+        float3 now = weight > 0 ? sum.rgb/weight : past.rgb;
+        float usual = max(Luminance(past.rgb), (total-peak)/max(1,count-1)) + .002;
+        now *= min(1, usual*max(4,.25*past.w)/max(1e-6,Luminance(now)));
+        // Rays that do not fit this relief count less. A blurred reflection changes
+        // less with the point of view.
+        float trust = saturate(weight), age = min(past.w+trust, _Memory < 32 ? 12 : lerp(256,16+160*rough,saturate(4*length(shift))));
+        result = float4(lerp(past.rgb, now, trust/max(1e-3,max(trust,age))), age);
+    }
+    _Out0[px] = Rounded(result,px);
+}

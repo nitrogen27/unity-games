@@ -14,18 +14,14 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             #pragma target 4.5
             #pragma vertex Vert
             #pragma fragment Frag
+            #pragma multi_compile _ TWO_ROOMS_RAYS
             #include "UnityCG.cginc"
-            #include "TwoRoomsLight.cginc"
+            #include "TwoRoomsTransfer.cginc"
+            #include "TwoRoomsRays.cginc"
 
             // Everything here is linear radiance. TwoRoomsFilm develops the sum.
             UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
             sampler2D _TwoRoomsOpaque;
-            float4 _Beam, _Window, _Bars;
-            float4 _Lamp;
-            float4x4 _LampSpace;
-            samplerCUBE _Distribution;
-            float3 _Tungsten, _Daylight, _Sky;
-            float2 _Dust;
 
             struct Varyings
             {
@@ -48,161 +44,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 return o;
             }
 
-            float Square(float x) { return x * x; }
-
-            // Extinction per metre. The room open to the outside contains more
-            // dust than the entry. Both lights use the same medium and phase.
-            float Extinction(float z) { return z < 0 ? _Dust.x : _Dust.y; }
-
-            // Henyey-Greenstein relative to isotropic scattering. The cosine is
-            // between the travelling light and the direction to the eye.
-            float Phase(float cosine)
-            {
-                const float g = .6;
-                float r = rsqrt(1 + g*g - 2*g*cosine);
-                return (1-g*g) * r*r*r;
-            }
-
-            float OpticalDepth(float z0, float z1, float distance)
-            {
-                // Fraction of this segment on the far side of the partition.
-                float fraction = saturate(max(z0,z1) / max(abs(z1-z0),1e-5));
-                return distance * lerp(_Dust.x,_Dust.y,fraction);
-            }
-
-            float Transmission(float z0, float z1, float distance) { return exp(-OpticalDepth(z0,z1,distance)); }
-
-            float Hash(float3 p)
-            {
-                p = frac(p * .1031);
-                p += dot(p, p.yzx + 33.33);
-                return frac((p.x + p.y) * p.z);
-            }
-
-            // In these sheared coordinates parallel window rays become an
-            // axis-aligned box, so only the illuminated interval needs sampling.
-            float3 ShaftRadiance(float3 eye, float3 ray, float end, int steps)
-            {
-                float3 origin = float3(eye.x, eye.yz - (eye.x - _Beam.x) * _Beam.yz);
-                float3 d = float3(ray.x, ray.yz - ray.x * _Beam.yz);
-                float3 rcpD = (step(0, d) * 2 - 1) / max(abs(d), .00001);
-                float3 a = (float3(_Beam.w, _Window.x - .55, _Window.z - .55) - origin) * rcpD;
-                float3 b = (float3(4.2, _Window.y + .55, _Window.w + .55) - origin) * rcpD;
-                float3 lo = min(a, b), hi = max(a, b);
-                float start = max(max(lo.x, lo.y), max(lo.z, 0));
-                float stop = min(min(hi.x, hi.y), min(hi.z, end));
-                if (stop <= start) return 0;
-                float segment = (stop - start) / steps;
-                float density = 0;
-                [loop] for (int i = 0; i < steps; i++)
-                {
-                    float3 p = origin + d * (start + (i + .5) * segment);
-                    float distance = max(0, p.x - _Beam.w);
-                    float spread = .026 + distance * .03;
-                    float2 border = min(p.yz - _Window.xz, _Window.yw - p.yz);
-                    float2 aperture = smoothstep(-spread, spread, border);
-                    float bar = abs(frac((p.z - _Bars.x) / _Bars.y + .5) - .5) * _Bars.y;
-                    float gap = smoothstep(_Bars.z - spread, _Bars.z + spread, bar);
-                    // A soft penumbra extends away from the aperture. Keep dust
-                    // in the same world coordinates as the light, not in screen UVs.
-                    float fringe = 3.4 * spread;
-                    float2 halo = smoothstep(-fringe, fringe, border);
-                    float dust = .95 + .17 * sin(29*p.y + 5*p.z) + .19 * sin(11*p.y - 7*p.z);
-                    float3 mote = p * 103;
-                    float grain = smoothstep(.996, .99995, Hash(floor(mote)));
-                    dust += 11 * grain * saturate(1 - 4*dot(frac(mote)-.5, frac(mote)-.5));
-                    float lit = lerp(halo.x * halo.y, aperture.x * aperture.y, .58);
-                    float t = start + (i+.5)*segment;
-                    float z = eye.z + t*ray.z;
-                    float lightPath = distance * length(float3(1,_Beam.yz));
-                    density += lit * gap * dust * Transmission(eye.z,z,t) * exp(-Extinction(z)*lightPath);
-                }
-                // The dust is neutral, so the beam keeps the colour of the sun.
-                float phase = Phase(-dot(normalize(float3(1,_Beam.yz)),ray));
-                return _Daylight * (.25 * phase * Extinction(1) * density * segment);
-            }
-
-            // Six faces per interior, two door states for the lamp, the sun and
-            // the sky. RGB stores irradiance after reflection, A stores direct
-            // irradiance for glossy rays. Six more layers store the moments.
-            sampler2D _Transport, _CameraGBufferTexture0, _CameraGBufferTexture1, _CameraGBufferTexture2;
-            float _PatchInset, _Door;
-            float4 _Opening;
-            // Mean reflectance of floor, ceiling, wall and door.
-            float4 _Reflectance[4];
-
-            float4 Transfer(float2 uv, int layer)
-            {
-                uv.y += layer / 12.0;
-                return lerp(tex2Dlod(_Transport,float4(uv,0,0)),
-                    tex2Dlod(_Transport,float4(uv + float2(0,1/12.0),0,0)),_Door);
-            }
-
-            float DirectionalWeight(float3 n, float4 moment)
-            {
-                // Normalize against the geometric face, so a smooth surface
-                // reproduces the integrated irradiance from the radiosity solve.
-                return clamp(dot(n, moment.xyz) / max(moment.w, 1e-6), 0, 2);
-            }
-
-            float3 FaceLight(float3 p, float3 n, bool outgoing)
-            {
-                float room = step(0, p.z);
-                float3 t = saturate((p - float3(-4.153846, 0, lerp(-7.7,.49,room))) / float3(8.307692,4.2,7.21));
-                float3 an = abs(n);
-                float face;
-                float2 uv;
-                float3 rho = _Reflectance[2].rgb;
-                if (an.y > max(an.x, an.z))
-                {
-                    face = n.y > 0 ? 2 : 3;
-                    uv = t.xz;
-                    rho = n.y > 0 ? _Reflectance[0].rgb : _Reflectance[1].rgb;
-                }
-                else if (an.z > an.x)
-                {
-                    face = n.z > 0 ? 4 : 5;
-                    uv = t.xy;
-                    if (abs(p.z) < .51 && abs(p.x) < 1.73 && p.y < 3.73)
-                        rho = _Reflectance[3].rgb;
-                }
-                else
-                {
-                    face = n.x > 0 ? 0 : 1;
-                    uv = t.zy;
-                }
-                uv = (float2(face,room) + clamp(uv,_PatchInset,1-_PatchInset)) / float2(6,24);
-                float3 source[3] = { _Tungsten, _Daylight, _Sky };
-                float3 sum = 0;
-                [unroll] for (int k = 0; k < 3; ++k)
-                {
-                    float4 light = Transfer(uv, 2*k);
-                    if (outgoing) sum += source[k] * (light.rgb + light.a);
-                    else sum += source[k] * light.rgb * DirectionalWeight(n, Transfer(uv, 2*k + 6));
-                }
-                return outgoing ? rho*sum : sum;
-            }
-
-            // Test the two reveals and the actual moving edge of the leaf.
-            float Portal(float3 a, float3 b, float softness)
-            {
-                if ((a.z < 0) == (b.z < 0)) return 1;
-                float2 slope = (b.xy - a.xy) / (b.z - a.z);
-                float2 at = a.xy - a.z*slope;
-                float2 border = float2(1.73 - abs(at.x), 3.73 - at.y) - abs(slope)*.49;
-                float gap = min(min(border.x,border.y), 3.58*_Door - 1.8 - at.x);
-                return smoothstep(-softness,softness,gap) * saturate(20*_Door);
-            }
-
-            // Part of the window seen from p past the edges of the inner and the
-            // outer face of the wall: low, high, near, far.
-            float4 VisibleWindow(float3 p)
-            {
-                float depth = max(1e-3, p.x-_Beam.x);
-                float f = p.x > _Beam.w ? min(.999,(_Beam.w-_Beam.x)/depth) : 0, g = (_Bars.w-_Beam.x)/depth;
-                float4 at = p.yyzz, inner = (_Opening-f*at)/(1-f), outer = (_Opening-g*at)/(1-g);
-                return float4(max(inner.x,outer.x), min(inner.y,outer.y), max(inner.z,outer.z), min(inner.w,outer.w));
-            }
+            sampler2D _CameraGBufferTexture0, _CameraGBufferTexture1, _CameraGBufferTexture2;
 
             // Integrate the visible window once for both the diffuse and the
             // specular response. The form factor uses the uncovered area of
@@ -225,7 +67,11 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     float3 l = delta * rsqrt(r2);
                     float NoL = saturate(dot(n,l));
                     float solidAngle = area * saturate(-l.x) / (r2 + area/UNITY_PI);
-                    float visibility = Portal(p,w,.12);
+                    #if defined(TWO_ROOMS_RAYS)
+                        const float visibility = 1;
+                    #else
+                        float visibility = Portal(p,w,.12);
+                    #endif
                     float3 h = (l+v) * rsqrt(max(.00001,dot(l+v,l+v)));
                     float NoH = saturate(dot(n,h));
                     // Broaden the GGX lobe by the solid angle of one sample.
@@ -235,10 +81,75 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                         NoL * sqrt(width + (1-width)*NoV*NoV) +
                         NoV * sqrt(width + (1-width)*NoL*NoL));
                     float3 F = lerp(spec.rgb,1,pow(1-saturate(dot(v,h)),5));
+                    #if defined(TWO_ROOMS_RAYS)
+                        // The mirror rays see the window itself in smooth surfaces.
+                        F *= smoothstep(.15,.4,1-spec.a);
+                    #endif
                     sum += (albedo/UNITY_PI + D*G*F) * (NoL * solidAngle * visibility);
                 }
                 return sum * _Sky;
             }
+
+            #if defined(TWO_ROOMS_RAYS)
+
+            // Light gathered by TwoRoomsRayTracing.compute: the diffuse light once
+            // per 2x2 pixels, the reflections for every pixel.
+            Texture2D<uint2> _RayPlanes;
+            Texture2D<float4> _RayLight, _RayMoment, _RayMirror;
+
+            // Bilinear, but only from pixels in the plane of this surface.
+            void Gathered(int2 px, out float3 plane, out float4 light, out float3 moment)
+            {
+                uint2 own = _RayPlanes[px];
+                float z = asfloat(own.x), sum = 0;
+                float3 p = PixelRay(px)*z;
+                plane = UnpackDirection(own.y);
+                light = 0;
+                moment = 0;
+                for (uint k = 0; k < 4; ++k)
+                {
+                    int2 o = int2(k & 1, k >> 1), q = (px >> 1)+o;
+                    float2 f = lerp(1-.5*(px & 1), .5*(px & 1), o);
+                    if (any(2*q >= (int2)_ScreenParams.xy)) continue;
+                    uint2 other = _RayPlanes[2*q];
+                    float gap = dot(plane, PixelRay(2*q)*asfloat(other.x) - p) / (.003+.003*z);
+                    float w = f.x*f.y * (exp(-gap*gap) * pow(saturate(dot(plane,UnpackDirection(other.y))),8) + 1e-4);
+                    light += w*_RayLight[q];
+                    moment += w*_RayMoment[q].xyz;
+                    sum += w;
+                }
+                light /= sum;
+                moment /= sum;
+            }
+
+            // The window in a smooth surface: directions of the glossy lobe that
+            // leave between the bars, other ones in every frame for the TAA.
+            float3 MirroredSky(int2 px, float3 p, float3 plane, float3 n, float3 ray, float rough)
+            {
+                const uint Steps = 8;
+                float share = 1-smoothstep(.15,.4,rough), a = max(.002,rough*rough), sum = 0;
+                if (share <= 0 || reflect(ray,n).x > 4*a || (p.z < 0 && _Door <= 0)) return 0;
+                for (uint k = 0; k < Steps; ++k)
+                {
+                    float3 h = Facet(-ray,n,a,Sequence(px,Steps*_RayFrame+k,7)), d = reflect(ray,h);
+                    if (dot(d,plane) <= 0) continue;
+                    // Every direction stands for its share of the lobe.
+                    float spread = min(.5,rsqrt(UNITY_PI*Steps*Density(n,-ray,h,a))), ahead, open = WindowAhead(p,d,spread,ahead);
+                    sum += Shafts(p,d) ? open*Transmission(p.z,p.z+d.z*ahead,ahead) : open;
+                }
+                return _Sky * (share*sum/Steps);
+            }
+
+            // Reflectance of a rough surface under even light. Karis 2014,
+            // "Physically based shading on mobile".
+            float3 EvenReflectance(float3 f0, float rough, float nv)
+            {
+                float4 r = rough*float4(-1,-.0275,-.572,.022) + float4(1,.0425,1.04,-.04);
+                float a = min(r.x*r.x,exp2(-9.28*nv))*r.x + r.y;
+                return f0*(-1.04*a+r.z) + 1.04*a+r.w;
+            }
+
+            #else
 
             // Trace one glossy ray against the room bounds. Use the same portal
             // for the reflected window, the moving door, and the diffuse light.
@@ -269,6 +180,8 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 return reflected;
             }
 
+            #endif
+
             float3 Bounce(float2 uv, float3 p, float3 ray)
             {
                 float4 diffuse = tex2D(_CameraGBufferTexture0,uv);
@@ -280,10 +193,20 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     diffuse.rgb = GammaToLinearSpace(diffuse.rgb / (1 - unity_ColorSpaceDielectricSpec.r)) * .96;
                     spec.rgb = GammaToLinearSpace(spec.rgb);
                 #endif
+                float rough = 1 - spec.a;
+                #if defined(TWO_ROOMS_RAYS)
+                    float3 plane, moment;
+                    float4 light, mirror = _RayMirror[uv*_ScreenParams.xy];
+                    Gathered(uv*_ScreenParams.xy, plane, light, moment);
+                    // The relief turns the surface towards or away from that light.
+                    float3 even = light.rgb * clamp(dot(n,moment) / max(1e-6,dot(plane,moment)), 0, 2);
+                    float3 window = WindowReturn(p,n,-ray,diffuse.rgb,spec) * light.a;
+                    mirror.rgb = lerp(even,mirror.rgb,saturate(2*mirror.a)*smoothstep(.65,.45,rough)) + MirroredSky(uv*_ScreenParams.xy,p,plane,n,ray,rough) * saturate(8*light.a);
+                    return (diffuse.rgb*even + window + mirror.rgb*EvenReflectance(spec.rgb,rough,saturate(dot(-ray,n)))) * diffuse.a;
+                #else
                 float3 indirect = FaceLight(p,n,false);
                 float3 result = diffuse.rgb * indirect;
                 result += WindowReturn(p,n,-ray,diffuse.rgb,spec);
-                float rough = 1 - spec.a;
                 float f = pow(1-saturate(dot(-ray,n)),5);
                 float3 fresnel = lerp(spec.rgb,max(spec.rgb,spec.a),f);
                 float3 reflection = Reflection(p,reflect(ray,n));
@@ -291,6 +214,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 // One mirror ray would turn the relief of the stone into speckles.
                 reflection = lerp(reflection,indirect,smoothstep(.2,.65,rough));
                 return (result + reflection * fresnel * (1-.7*rough*rough)) * diffuse.a;
+                #endif
             }
 
             // Single scattering from the lamp along the visible ray, with the
@@ -311,7 +235,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     sincos(lerp(first,last,(k+.5)/Steps), s, c);
                     float r = height/c, t = nearest + r*s;
                     float3 p = eye + ray*t;
-                    float power = texCUBElod(_Distribution, float4(mul((float3x3)_LampSpace,p-_Lamp.xyz),0)).a;
+                    float power = Distribution(p-_Lamp.xyz);
                     float depth = OpticalDepth(eye.z,p.z,t) + OpticalDepth(p.z,_Lamp.z,r);
                     sum += Extinction(p.z) * Phase(-s) * power * exp(-depth) *
                         r*r * LampFalloff(r*r,1/Square(_Lamp.w)) * Portal(p,_Lamp.xyz,.12);
@@ -353,7 +277,11 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 float3 ray = i.ray / len;
                 float depth = LinearEyeDepth(raw);
                 float end = min(30, depth * len);
-                float occlusion = Contact(i.uv, i.ray, depth);
+                #if defined(TWO_ROOMS_RAYS)
+                    const float occlusion = 0;
+                #else
+                    float occlusion = Contact(i.uv, i.ray, depth);
+                #endif
                 float3 eye = _WorldSpaceCameraPos;
                 float3 p = eye + ray*end;
                 // The door track and the lintel straddle both interiors. Where
