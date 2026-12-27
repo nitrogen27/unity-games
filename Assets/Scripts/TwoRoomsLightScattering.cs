@@ -11,8 +11,14 @@ namespace HelloWorldRoom
     {
         [SerializeField] private Shader scatteringShader;
         [SerializeField] private Light lamp, sunlight;
+        public const int PendantCount = 5;
+        [SerializeField] private Light[] pendants = new Light[PendantCount];
+        public Light Pendant(int index) => pendants[index];
+        private readonly Renderer[] shades = new Renderer[PendantCount];
+        internal readonly Vector4[] PendantPositions = new Vector4[PendantCount];
+        internal readonly Vector4[] PendantPower = new Vector4[PendantCount];
         [SerializeField] private Renderer fixture;
-        [SerializeField] private Transform leaf;
+        [SerializeField] private Transform leaf, windowLeaf;
         [SerializeField] private Texture2D transport;
         [SerializeField] private Transform sill, lintel, nearPier, farPier, firstBar, secondBar;
         [SerializeField, Tooltip("Colour of the sky behind the window")]
@@ -21,6 +27,9 @@ namespace HelloWorldRoom
         private float skyLevel = .8f;
         [SerializeField, Tooltip("Extinction of the dust per metre: entry, window room")]
         private Vector2 dust = new Vector2(.002f, .006f);
+
+        [SerializeField, Min(0), Tooltip("Extinction of dust per metre in the T corridor")]
+        private float corridorDust = .0008f;
 
         // Area means of linear albedo * (1 - metallic) * (1 - F0): floor, ceiling,
         // wall, door. Measured on the 4K maps, the wall includes the reflectance
@@ -34,6 +43,9 @@ namespace HelloWorldRoom
         // For TwoRoomsRayTracing, which lights its hits with the same values.
         internal MaterialPropertyBlock Values => lighting;
         internal Transform Leaf => leaf;
+        internal Transform WindowLeaf => windowLeaf;
+        internal Vector2 Shifts => new Vector2(leaf.localPosition.x, windowLeaf.localPosition.x);
+        private static readonly int DoorsId = Shader.PropertyToID("_TwoRoomsDoors");
         internal Renderer Fixture => fixture;
 
         private Material pass;
@@ -42,7 +54,7 @@ namespace HelloWorldRoom
 
         private void OnEnable()
         {
-            if (!scatteringShader || !scatteringShader.isSupported || !transport || !leaf ||
+            if (!scatteringShader || !scatteringShader.isSupported || !transport || !leaf || !windowLeaf ||
                 !sill || !lintel || !nearPier || !farPier || !firstBar || !secondBar)
             {
                 Debug.LogWarning("Check the lighting data and window references for TwoRooms.", this);
@@ -56,7 +68,7 @@ namespace HelloWorldRoom
             draw = new RenderParams(pass)
             {
                 matProps = lighting,
-                worldBounds = new Bounds(transform.position, new Vector3(12, 12, 20)),
+                worldBounds = new Bounds(new Vector3(-1.2f, 2.1f, 4.09f), new Vector3(31, 6, 33)),
                 shadowCastingMode = ShadowCastingMode.Off,
                 receiveShadows = false,
                 motionVectorMode = MotionVectorGenerationMode.ForceNoMotion,
@@ -67,6 +79,9 @@ namespace HelloWorldRoom
             lighting.SetTexture("_Transport", transport);
             lighting.SetFloat("_PatchInset", 3f / transport.width);
             lighting.SetVectorArray("_Reflectance", Reflectance);
+
+            for (int i = 0; i < PendantCount; ++i)
+                if (pendants[i]) shades[i] = pendants[i].GetComponent<Renderer>();
 
             float plane = firstBar.position.x;
             float inside = nearPier.position.x + nearPier.lossyScale.x * .5f;
@@ -104,7 +119,7 @@ namespace HelloWorldRoom
             if (!draw.camera || !pass) return;
             if (!draw.camera.TryGetComponent(out TwoRoomsFilm film) || !film.isActiveAndEnabled)
             {
-                if (fixture) fixture.SetPropertyBlock(null);
+                ClearEmission();
                 return;
             }
 
@@ -122,18 +137,44 @@ namespace HelloWorldRoom
                 lighting.SetMatrix("_LampSpace", lamp.transform.worldToLocalMatrix);
                 if (lamp.cookie) lighting.SetTexture("_Distribution", lamp.cookie);
             }
+            // The same Light drives the glass, direct light, air and unit-response
+            // layer. Turning one off also removes its indirect contribution.
+            for (int i = 0; i < PendantCount; ++i)
+            {
+                Light source = pendants[i];
+                PendantPower[i] = source ? Power(source.color, Level(source)) : Color.black;
+                if (!source) continue;
+                var centre = source.transform.position;
+                PendantPositions[i] = new Vector4(centre.x, centre.y, centre.z, 1 / Mathf.Max(.001f,source.range*source.range));
+                if (!shades[i]) continue;
+                emission.SetVector("_Bulb", PendantPower[i]);
+                shades[i].SetPropertyBlock(emission);
+            }
+            lighting.SetVectorArray("_Pendants", PendantPositions);
+            lighting.SetVectorArray("_PendantPower", PendantPower);
             lighting.SetVector("_Tungsten", tungsten);
             lighting.SetVector("_Daylight", sunlight ? Power(sunlight.color, Level(sunlight)) : Color.black);
             // The sky follows the sun, so one light still controls the daylight.
             lighting.SetVector("_Sky", Power(sky, Level(sunlight) * skyLevel));
-            lighting.SetVector("_Dust", dust);
-            lighting.SetFloat("_Door", leaf ? Mathf.Clamp01(leaf.localPosition.x / 3.58f) : 0f);
+            lighting.SetVector("_Dust", new Vector4(dust.x, dust.y, corridorDust, 0));
+            // The deferred lights do not receive the scattering pass's property block.
+            // Publish the same two measured displacements and the actual window there.
+            Shader.SetGlobalVector(DoorsId, Shifts);
+            Shader.SetGlobalVector("_TwoRoomsBeam", lighting.GetVector("_Beam"));
+            Shader.SetGlobalVector("_TwoRoomsWindow", lighting.GetVector("_Window"));
             Graphics.RenderPrimitives(draw, MeshTopology.Triangles, 3);
+        }
+
+        private void ClearEmission()
+        {
+            if (fixture) fixture.SetPropertyBlock(null);
+            foreach (var shade in shades) if (shade) shade.SetPropertyBlock(null);
         }
 
         private void OnDisable()
         {
-            if (fixture) fixture.SetPropertyBlock(null);
+            ClearEmission();
+            Shader.SetGlobalVector(DoorsId, Vector4.zero);
             if (pass) Destroy(pass);
         }
     }

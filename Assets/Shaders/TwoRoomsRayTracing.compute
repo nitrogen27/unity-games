@@ -106,8 +106,7 @@ float3 SunRay(float2 xi)
 // Only this oblique prism behind the window can receive the sun.
 bool InBeam(float3 p)
 {
-    float2 q = p.yz - (p.x-_Beam.x)*_Beam.yz;
-    return p.x < _Beam.w+.3 || (all(q > _Window.xz-.1) && all(q < _Window.yw+.1));
+    return SunPath(p,_Beam,_Window);
 }
 
 // ---------------------------------------------------------------- hits
@@ -162,8 +161,27 @@ float3 SpotLight(Spot spot, float3 d, float chance, inout uint seed)
 {
     float3 rho, own = 0, q = spot.p+spot.n*.002, l;
     float2 at = Patch(spot.p,spot.n,rho);
-    float4 sky = Transfer(at,4);
-    float3 sum = _Tungsten*Transfer(at,0).rgb + _Daylight*Transfer(at,2).rgb + _Sky*(sky.rgb+sky.a);
+    float4 sky = Transfer(at,8);
+    float3 sum = _Tungsten*Transfer(at,0).rgb + _Daylight*Transfer(at,4).rgb + _Sky*(sky.rgb+sky.a);
+    // The point lights already give the primary glossy response. At a
+    // secondary hit, add their direct irradiance and all later diffuse bounces.
+    if (!Separated(Interior(spot.p),2))
+    {
+        [loop] for (int j = 0; j < PendantCount; ++j)
+        {
+            float4 source = _Pendants[j];
+            float3 delta = source.xyz - spot.p;
+            float r2 = max(.0001,dot(delta,delta));
+            float3 dir = delta*rsqrt(r2);
+            float flux = saturate(dot(spot.n,dir))*DomeIrradiance(dir.y,sqrt(r2))*LampFalloff(r2,source.w);
+            flux *= Portal(spot.p,source.xyz,.025);
+            sum += _PendantPower[j].rgb*(Transfer(at,4*(j+3)).rgb+flux);
+            // The sphere highlight already accounts for the glass. Only
+            // the exposed underside of its ring needs a near-field return.
+            if ((spot.kind & 0x600) == 0x400 && r2 < .15 && chance <= 0)
+                own += _PendantPower[j].rgb * spot.colour * (.14*saturate(dot(spot.n,dir)));
+        }
+    }
     if (!(spot.kind & 0x100))
     {
         float distance;
@@ -175,7 +193,7 @@ float3 SpotLight(Spot spot, float3 d, float chance, inout uint seed)
         {
             float3 to = LampPoint(l, float2(Random(seed),Random(seed)))-q;
             float reach = length(to);
-            if (!Blocked(q,to/reach,reach)) sum += lamp;
+            if (Portal(q,q+to,.001) > 0 && !Blocked(q,to/reach,reach)) sum += lamp;
         }
         nl = dot(spot.n,day);
         if (nl > 0 && _Daylight.g > 0 && InBeam(spot.p) && !Blocked(q,day,16))
@@ -215,7 +233,7 @@ float3 SpotLight(Spot spot, float3 d, float chance, inout uint seed)
                 Spot spot = Look(hit,o,d,.25);
                 photon.p = spot.p;
                 photon.n = PackDirection(spot.n);
-                photon.power = spot.colour*_Daylight*SunSection();
+                photon.power = spot.colour*_Daylight*SunSection()*Portal(o,spot.p,.001);
                 photon.density = max(1e-6,-dot(spot.n,d)/SunSection());
             }
         }
@@ -251,7 +269,7 @@ float3 SpotLight(Spot spot, float3 d, float chance, inout uint seed)
                 float distance, chance = part/total * Rings*Sectors/12.566371;
                 photon.p = spot.p;
                 photon.n = PackDirection(spot.n);
-                photon.power = spot.colour*LampLight(spot.p,l,distance)*(hit.t*hit.t/chance);
+                photon.power = spot.colour*LampLight(spot.p,l,distance)*(hit.t*hit.t/chance)*Portal(_Lamp.xyz,spot.p,.001);
                 photon.density = max(1e-6,-dot(spot.n,d)*Distribution(d)/(12.566371*total/(Rings*Sectors)*hit.t*hit.t));
             }
         }
@@ -286,6 +304,10 @@ float Metres(float raw) { return 1/(raw*_DepthScale.x + _DepthScale.y); }
     float3 dy = ey.x < ey.y ? c-PixelRay(px+int2(0,-1))*Metres(y.x) : PixelRay(px+int2(0,1))*Metres(y.y)-c;
     float3 n = normalize(cross(dx,dy));
     if (dot(n,c) > 0) n = -n;
+    // Depth can see a sliver of the floor under a leaf. Reject the hidden
+    // surface before the half-resolution gather and temporal filters; otherwise
+    // its bright samples contaminate neighbouring pixels on this side.
+    if (Separated(Interior(_RayEye),Interior(_RayEye+c))) z = Outside;
     _OutPlanes[px] = uint2(asuint(z),PackDirection(n));
 }
 
@@ -302,7 +324,7 @@ float Metres(float raw) { return 1/(raw*_DepthScale.x + _DepthScale.y); }
         float3 p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z), l;
         float distance;
         float3 lamp = LampLight(p,l,distance);
-        if (dot(n,l) > 0)
+        if (dot(n,l) > 0 && Portal(q,_Lamp.xyz,.001) > 0)
         {
             result.x = 1;
             if (max(lamp.r,max(lamp.g,lamp.b)) > 1e-4)
@@ -340,7 +362,9 @@ bool Same(int2 px, float3 p, float3 n, float z)
     bool inside = _Memory > 1 && all(px >= 0) && all(px < (int2)_RaySize);
     uint2 plane = _PlanesThen[clamp(px,0,(int2)_RaySize-1)];
     float3 then = _EyeThen + (_CornerThen + px.x*_AcrossThen + px.y*_UpwardThen)*asfloat(plane.x);
-    return inside && abs(dot(n,then-p)) < .003+.003*z && dot(n,UnpackDirection(plane.y)) > .8;
+    // Coplanar floors on opposite sides of a door may share a depth plane,
+    // but their accumulated radiance cannot cross a sealed partition.
+    return inside && !Separated(Interior(then),Interior(p)) && abs(dot(n,then-p)) < .003+.003*z && dot(n,UnpackDirection(plane.y)) > .8;
 }
 
 [numthreads(8,8,1)] void ShadowHistory(int2 px : SV_DispatchThreadID)
@@ -443,6 +467,19 @@ bool Same(int2 px, float3 p, float3 n, float z)
     _Out0[px] = centre;
 }
 
+// No light paths can start in a component disconnected from both emitters.
+// Cull these rays before stochastic sampling, including grazing rays near
+// the jambs whose numerical origin bias can cross a triangle edge.
+bool HasEmitter(float3 p)
+{
+    int room = Interior(p);
+    bool corridor = false;
+    [unroll] for (int j=0; j<PendantCount; ++j) corridor = corridor || any(_PendantPower[j].rgb > 0);
+    return (!Separated(room,0) && any(_Tungsten > 0)) ||
+           (!Separated(room,1) && any(_Daylight + _Sky > 0)) ||
+           (!Separated(room,2) && corridor);
+}
+
 // ---------------------------------------------------------------- reflected light
 
 // 0: diffuse irradiance over pi, visibility of the window
@@ -455,13 +492,13 @@ bool Same(int2 px, float3 p, float3 n, float z)
     float z = asfloat(plane.x);
     float4 light = 0;
     float3 moment = 0;
-    if (z < Outside)
+    if (z < Outside && HasEmitter(Position(px,z)))
     {
         float3 p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z);
         uint seed = (px.x*1973u + px.y*9277u + _RayFrame*26699u) | 1;
         float4 window = VisibleWindow(p);
         float2 size = max(0,window.yw-window.xz);
-        bool open = size.x*size.y > 0 && (p.z > 0 || _Door > 0);
+        bool open = size.x*size.y > 0 && !Separated(Interior(p),1);
         for (uint s = 0; s < _Samples; ++s)
         {
             uint turn = _RayFrame*_Samples + s;
@@ -475,8 +512,11 @@ bool Same(int2 px, float3 p, float3 n, float z)
             {
                 Spot spot = Look(hit,q,d,.25);
                 float3 l = SpotLight(spot, d, max(1e-6,-dot(n,d)*dot(spot.n,d)/(UNITY_PI*hit.t*hit.t)), seed);
-                light.rgb += l;
-                moment += d*Luminance(l);
+                if (Portal(q,spot.p,.001) > 0)
+                {
+                    light.rgb += l;
+                    moment += d*Luminance(l);
+                }
             }
 
             // One of a few photons, chosen by what it would contribute.
@@ -489,10 +529,10 @@ bool Same(int2 px, float3 p, float3 n, float z)
                 Photon photon = _Photons[(i & 1)*PhotonCount + g.y*PhotonGrid + g.x];
                 float3 w = photon.p-q;
                 // Its light is off, or a closed door separates the rooms.
-                if (photon.density <= 0 || (_Door <= 0 && photon.p.z*p.z < 0)) continue;
+                if (photon.density <= 0 || Portal(p,photon.p,.001) <= 0) continue;
                 float r2 = max(1e-6,dot(w,w)), geometry = saturate(dot(n,w))*saturate(-dot(UnpackDirection(photon.n),w))/(UNITY_PI*r2*r2);
                 float3 l = photon.power * (geometry*photon.density/(Picks*photon.density+geometry));
-                float value = Luminance(l) * max(.05,Portal(p,photon.p,.1));
+                float value = Luminance(l);
                 total += value;
                 if (value > 0 && Random(seed)*total < value)
                 {
@@ -519,7 +559,7 @@ bool Same(int2 px, float3 p, float3 n, float z)
                 xi = Sequence(cell,turn,3);
                 to = float3(_Beam.x+.045, window.x+xi.x*size.x, window.z+xi.y*size.y)-q;
                 float reach = length(to);
-                light.a += dot(n,to) > 0 && !Blocked(q,to/reach,reach);
+                light.a += dot(n,to) > 0 && Portal(q,q+to,.001) > 0 && !Blocked(q,to/reach,reach);
             }
         }
         light /= _Samples;
@@ -536,7 +576,7 @@ bool Same(int2 px, float3 p, float3 n, float z)
     uint2 plane = _RayPlanes[px];
     float z = asfloat(plane.x);
     float4 light = 0, moment = 0;
-    if (z < Outside)
+    if (z < Outside && HasEmitter(Position(px,z)))
     {
         float3 p = Position(px,z), n = UnpackDirection(plane.y);
         float2 at = cell + .5*Motion(p), f = frac(at);
@@ -635,7 +675,7 @@ static const float Dull = .65;
     uint2 plane = _RayPlanes[px];
     float z = asfloat(plane.x), rough = 1-_Specular[px].a;
     float4 mirror = 0, from = 0;
-    if (z < Outside && rough < Dull)
+    if (z < Outside && rough < Dull && HasEmitter(Position(px,z)))
     {
         float3 ray = normalize(PixelRay(px)), p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z);
         float3 relief = normalize(_Relief[px].rgb*2-1);
@@ -647,9 +687,12 @@ static const float Dull = .65;
             // The scattering shader adds the sky behind the open window.
             Hit hit = Trace(q,d,40,false,true);
             float ahead, open = WindowAhead(p,d,0,ahead), reach = hit.id == Miss ? ahead : hit.t;
-            if (hit.id != Miss) mirror.rgb = SpotLight(Look(hit,q,d,length(_RayAcross)+.5*a), d, 0, seed);
-            else mirror.rgb = _Sky * ((1-smoothstep(.15,.4,rough))*(1-open));
-            if (Shafts(p,d)) mirror.rgb = mirror.rgb*Transmission(p.z,p.z+d.z*reach,reach) + ShaftRadiance(p,d,reach,12);
+            if (hit.id != Miss && Portal(q,q+d*hit.t,.001) > 0)
+                mirror.rgb = SpotLight(Look(hit,q,d,length(_RayAcross)+.5*a), d, 0, seed);
+            // The analytic sky term owns the actual opening. A miss at a
+            // wall seam or in a track is not a second view of the sky.
+            if (hit.id == Miss && open <= 0) reach = 0;
+            if (Shafts(p,d)) mirror.rgb = mirror.rgb*Transmission(p,p+d*reach,reach) + ShaftRadiance(p,d,reach,12);
             from = float4(q+d*reach, Density(relief,-ray,h,a));
         }
     }
@@ -665,7 +708,7 @@ static const float Dull = .65;
     uint2 plane = _RayPlanes[px];
     float z = asfloat(plane.x), rough = 1-_Specular[px].a;
     float4 result = 0;
-    if (z < Outside && rough < Dull)
+    if (z < Outside && rough < Dull && HasEmitter(Position(px,z)))
     {
         static const int2 Around[9] = { int2(0,0), int2(-1,0), int2(1,0), int2(0,-1), int2(0,1), int2(-1,-1), int2(1,1), int2(1,-1), int2(-1,1) };
         float3 p = Position(px,z), n = UnpackDirection(plane.y), v = -normalize(PixelRay(px));

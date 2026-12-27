@@ -6,7 +6,7 @@
 float3 _RayEye, _RayCorner, _RayAcross, _RayUpward;
 uint _RayFrame;
 // Beyond this distance there is only the sky behind the window.
-static const float Outside = 20;
+static const float Outside = 40;
 
 float3 PixelRay(int2 px) { return _RayCorner + px.x*_RayAcross + px.y*_RayUpward; }
 
@@ -96,14 +96,8 @@ float WindowAhead(float3 p, float3 d, float spread, out float ahead)
     float2 part = saturate((min(at+r,window.yw)-max(at-r,window.xz)) / (2*r));
     float bar = abs(frac((at.y-_Bars.x)/_Bars.y+.5)-.5)*_Bars.y, thick = _Bars.z*length(d.xz)/-x;
     float open = d.x < 0 ? part.x*part.y*lerp(bar > thick, saturate(1-2*thick/_Bars.y), wide) : 0;
-    if (p.z < .58 && (p.z < 0 || abs(p.x) < 1.8))
-    {
-        float3 run = d/max(1e-4,d.z), first = p + run*max(0,-.58-p.z), last = p + run*(.58-p.z);
-        float gap = min(1.735-max(abs(first.x),abs(last.x)), 3.74-max(first.y,last.y));
-        if (p.z < 0) gap = min(gap, 3.58*_Door-1.8 - (p.x-run.x*p.z));
-        open *= saturate(gap/max(1e-3,2*spread*length(last-p)) + .5);
-    }
-    return open;
+    float2 target = clamp(at,_Opening.xz,_Opening.yw);
+    return open * Portal(p,float3(_Beam.x,target),.001);
 }
 
 // The dust above the polished floor, only there it changes a reflection.
@@ -115,7 +109,6 @@ bool Shafts(float3 p, float3 d) { return p.y < .034 && d.y > 0; }
 struct RayTriangle { float4 p, e1, e2; };
 StructuredBuffer<RayTriangle> _RayTriangles;
 StructuredBuffer<uint4> _RayLooks;
-float _LeafShift;
 
 struct Hit
 {
@@ -223,8 +216,9 @@ Hit Trace(float3 o, float3 d, float reach, bool any, bool lantern)
     hit.uv = 0;
     hit.id = Miss;
     Traverse(0,o,d,any,hit);
-    // The leaf only slides, so the ray is shifted instead of the triangles.
-    if (!any || hit.id == Miss) Traverse(_RayRoots.y,o-float3(_LeafShift,0,0),d,any,hit);
+    // Both instances share one leaf hierarchy in closed entry coordinates.
+    if (!any || hit.id == Miss) Traverse(_RayRoots.y,o-float3(_TwoRoomsDoors.x,0,0),d,any,hit);
+    if (!any || hit.id == Miss) Traverse(_RayRoots.y,o-float3(_TwoRoomsDoors.y,0,WindowDoorZ),d,any,hit);
     if (lantern) Traverse(_RayRoots.x,o,d,any,hit);
     return hit;
 }

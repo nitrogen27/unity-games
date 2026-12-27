@@ -51,7 +51,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             // the aperture, in the same units as the diffuse transport bake.
             float3 WindowReturn(float3 p, float3 n, float3 v, float3 albedo, float4 spec)
             {
-                if (p.z < 0 && _Door <= 0) return 0;
+                if (Separated(Interior(p),1)) return 0;
                 float4 window = VisibleWindow(p);
                 float2 size = max(0, window.yw - window.xz);
                 float area = size.x * size.y * (1 - 16*_Bars.z / (_Opening.w-_Opening.z)) / 8;
@@ -128,14 +128,14 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             {
                 const uint Steps = 8;
                 float share = 1-smoothstep(.15,.4,rough), a = max(.002,rough*rough), sum = 0;
-                if (share <= 0 || reflect(ray,n).x > 4*a || (p.z < 0 && _Door <= 0)) return 0;
+                if (share <= 0 || reflect(ray,n).x > 4*a || (Separated(Interior(p),1))) return 0;
                 for (uint k = 0; k < Steps; ++k)
                 {
                     float3 h = Facet(-ray,n,a,Sequence(px,Steps*_RayFrame+k,7)), d = reflect(ray,h);
                     if (dot(d,plane) <= 0) continue;
                     // Every direction stands for its share of the lobe.
                     float spread = min(.5,rsqrt(UNITY_PI*Steps*Density(n,-ray,h,a))), ahead, open = WindowAhead(p,d,spread,ahead);
-                    sum += Shafts(p,d) ? open*Transmission(p.z,p.z+d.z*ahead,ahead) : open;
+                    sum += Shafts(p,d) ? open*Transmission(p,p+d*ahead,ahead) : open;
                 }
                 return _Sky * (share*sum/Steps);
             }
@@ -157,17 +157,38 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             {
                 float3 side = step(0,d) * 2 - 1;
                 float3 inv = side / max(.0001,abs(d));
-                float3 t = (float3(4.153846*side.x,2.1+2.1*side.y,7.7*side.z) - p) * inv;
-                float hit = min(t.x,min(t.y,t.z));
-                float3 end = p+d*hit;
-                float trans = Portal(p,end,.06);
-                float3 normal = hit == t.x ? float3(-side.x,0,0) :
-                    hit == t.y ? float3(0,-side.y,0) : float3(0,0,-side.z);
-                if (trans < .5)
+                float3 end = p, normal = 0;
+                int room = Interior(p);
+                // A straight ray can visit at most three boxes: an arm, the
+                // stem and one room, or both rooms via the stem.
+                [loop] for (int visit = 0; visit < 3; ++visit)
                 {
-                    end = p - d * p.z*inv.z;
-                    end.z = sign(p.z)*.49;
-                    normal = float3(0,0,sign(p.z));
+                    float3 low, high;
+                    InteriorBounds(room,low,high);
+                    float3 t = (lerp(low,high,step(0,d))-p)*inv;
+                    float hit = max(0,min(t.x,min(t.y,t.z)));
+                    end = p+d*hit;
+                    if (t.x <= min(t.y,t.z))
+                    {
+                        normal = float3(-side.x,0,0);
+                        if (abs(end.x-ForkX) > .002 || end.z <= WallHalf || end.z >= WindowDoorZ-WallHalf) break;
+                        room = room == 2 ? 3 : 2;
+                    }
+                    else if (t.y <= t.z)
+                    {
+                        normal = float3(0,-side.y,0);
+                        break;
+                    }
+                    else
+                    {
+                        normal = float3(0,0,-side.z);
+                        if (room == 3 || (room == 0 && d.z < 0) || (room == 1 && d.z > 0)) break;
+                        bool entry = end.z < 1;
+                        float z = entry ? 0 : WindowDoorZ;
+                        float shift = entry ? _TwoRoomsDoors.x : _TwoRoomsDoors.y;
+                        if (DoorGap(p,p+d*40,z,shift) <= 0) break;
+                        room = room == 2 ? (entry ? 0 : 1) : 2;
+                    }
                 }
                 float3 reflected = FaceLight(end,normal,true);
                 // A reflected ray can see scattered daylight only up to the
@@ -175,7 +196,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 if (p.y < .034 && d.y > 0)
                 {
                     float distance = length(end-p);
-                    reflected = reflected * Transmission(p.z,end.z,distance) + ShaftRadiance(p,d,distance,12);
+                    reflected = reflected * Transmission(p,end,distance) + ShaftRadiance(p,d,distance,12);
                 }
                 return reflected;
             }
@@ -223,7 +244,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             float3 LampScatter(float3 eye, float3 ray, float end)
             {
                 const int Steps = 10;
-                if (eye.z > 0 && _Door <= 0) return 0;
+                if (Separated(Interior(eye),0)) return 0;
                 float3 toLamp = _Lamp.xyz - eye;
                 float nearest = dot(toLamp,ray);
                 float height = sqrt(max(1e-4, dot(toLamp,toLamp) - nearest*nearest));
@@ -236,11 +257,59 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     float r = height/c, t = nearest + r*s;
                     float3 p = eye + ray*t;
                     float power = Distribution(p-_Lamp.xyz);
-                    float depth = OpticalDepth(eye.z,p.z,t) + OpticalDepth(p.z,_Lamp.z,r);
-                    sum += Extinction(p.z) * Phase(-s) * power * exp(-depth) *
+                    float depth = OpticalDepth(eye,p,t) + OpticalDepth(p,_Lamp.xyz,r);
+                    sum += Extinction(p) * Phase(-s) * power * exp(-depth) *
                         r*r * LampFalloff(r*r,1/Square(_Lamp.w)) * Portal(p,_Lamp.xyz,.12);
                 }
                 return _Tungsten * (.25 * sum * (last-first) / (Steps*height));
+            }
+
+            // Clip each integral to the real range of the bowl and the visible
+            // segment. Angular steps resolve the rapid falloff near the glass.
+            float3 PendantScatter(float3 eye, float3 ray, float end)
+            {
+                if (Separated(Interior(eye),2)) return 0;
+                float3 sum = 0;
+                const int Steps = 6;
+                int from = Interior(eye), toRoom = Interior(eye+ray*end);
+                float2 crossing = (float2(0,WindowDoorZ)-eye.z) / (abs(ray.z)<1e-5 ? 1e-5 : ray.z);
+                [loop] for (int j=0; j<PendantCount; ++j)
+                {
+                    float4 source = _Pendants[j];
+                    float3 power = _PendantPower[j].rgb;
+                    if (!any(power > 0)) continue;
+                    float3 to = source.xyz-eye;
+                    float along = dot(to,ray);
+                    float h2 = max(.01,dot(to,to)-along*along);
+                    float chord = sqrt(max(0,1/source.w-h2));
+                    float lo = max(-along,-chord), hi = min(end-along,chord);
+                    if (hi <= lo) continue;
+                    float height = sqrt(h2);
+                    float first = atan2(lo,height), width = (atan2(hi,height)-first)/Steps;
+                    // Weight the split sample by its angular span on each side
+                    // of the door. A single density lookup creates visible rings.
+                    float2 split = 0;
+                    if (from != toRoom && (from < 2 || toRoom < 2))
+                        split = (atan2(crossing-along,float2(height,height))-first)/max(width,1e-6);
+                    float energy = 0;
+                    [loop] for (int k=0; k<Steps; ++k)
+                    {
+                        float sn,cs;
+                        sincos(first+(k+.5)*width,sn,cs);
+                        float r = height/cs, t = along+r*sn;
+                        float3 p = eye+t*ray;
+                        float form = PendantProfile((source.y-p.y)/r) * smoothstep(DomeSize.y,DomeSize.x,r);
+                        float depth = OpticalDepth(eye,p,t)+OpticalDepth(p,source.xyz,r);
+                        float2 beforeDoor = saturate(split-k);
+                        float2 fraction = lerp(float2(toRoom == 0, toRoom == 1),
+                                               float2(from == 0, from == 1), beforeDoor);
+                        float density = _Dust.z + dot(fraction,_Dust.xy-_Dust.z);
+                        energy += density*Phase(-sn)*exp(-depth)*form*
+                            r*r*LampFalloff(r*r,source.w)*Portal(p,source.xyz,.12);
+                    }
+                    sum += power * (.25*energy*width/height);
+                }
+                return sum;
             }
 
             // Estimate local occlusion from nearby opaque depth. The comparison
@@ -276,7 +345,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 float len = length(i.ray);
                 float3 ray = i.ray / len;
                 float depth = LinearEyeDepth(raw);
-                float end = min(30, depth * len);
+                float end = depth * len;
                 #if defined(TWO_ROOMS_RAYS)
                     const float occlusion = 0;
                 #else
@@ -284,21 +353,27 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 #endif
                 float3 eye = _WorldSpaceCameraPos;
                 float3 p = eye + ray*end;
-                // The door track and the lintel straddle both interiors. Where
-                // the leaf blocks the ray, use the near side's light transfer.
-                if (abs(p.z) < .56 && Portal(eye,p,.001) < .5)
-                    p.z = sign(eye.z)*max(abs(p.z),.001);
-                // Occlusion from the hemisphere concerns reflected light only. The
-                // direct light has its own shadows.
-                float3 surface = tex2D(_TwoRoomsOpaque,i.grab).rgb + Bounce(i.uv,p,ray) * (1-occlusion);
-                if (end > 20)
+                float3 surface;
+                // A wall at the far end of the T can be over 30 m away. Only a
+                // clear depth sample through the real window can see the sky.
+                if (depth >= _ProjectionParams.z*.9999)
                 {
+                    end = (eye.x-_Beam.x)/max(.0001,-ray.x);
+                    p = eye + ray*end;
+                    bool throughWindow = ray.x < 0 && end > 0 && all(p.yz >= _Opening.xz) && all(p.yz <= _Opening.yw);
+                    if (!throughWindow || Portal(eye,p,.001) <= 0) return 0;
                     surface = _Sky;
-                    end = min(end, abs((_Beam.x-eye.x) / min(-.0001,ray.x)));
+                }
+                else
+                {
+                    // Seal the clearance at the bottom and top of each sliding
+                    // leaf, including a subpixel view through the door tracks.
+                    if (Separated(Interior(eye),Interior(p))) return 0;
+                    surface = tex2D(_TwoRoomsOpaque,i.grab).rgb + Bounce(i.uv,p,ray) * (1-occlusion);
                 }
 
-                float3 rgb = surface * Transmission(eye.z,eye.z+ray.z*end,end);
-                rgb += ShaftRadiance(eye,ray,end,36) + LampScatter(eye,ray,end);
+                float3 rgb = surface * Transmission(eye,eye+ray*end,end);
+                rgb += ShaftRadiance(eye,ray,end,36) + LampScatter(eye,ray,end) + PendantScatter(eye,ray,end);
                 return float4(rgb,1);
             }
             ENDCG

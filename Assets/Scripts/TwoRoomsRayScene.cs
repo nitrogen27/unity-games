@@ -28,7 +28,7 @@ namespace HelloWorldRoom
         [StructLayout(LayoutKind.Sequential)]
         private struct Look { public uint uv0, uv1, uv2, kind; }
 
-        private const uint Plain = 255, Lantern = 256, Glass = 512;
+        private const uint Plain = 255, Lantern = 256, Glass = 512, Pendant = 1024;
         // Depth: the stack in TwoRoomsRays.cginc.
         private const int Bins = 16, LeafSize = 4, Depth = 32;
 
@@ -41,7 +41,7 @@ namespace HelloWorldRoom
         private readonly float[] right = new float[Bins];
         private Vector3[] low, high;
         private int[] order;
-        private int? sliding;
+        private int sliding, windowSliding;
 
         // Materials with a texture, the index is the layer of the colour array.
         public IReadOnlyList<Material> Materials => materials;
@@ -52,13 +52,18 @@ namespace HelloWorldRoom
         public int LanternRoot { get; }
         public int LeafRoot { get; }
 
-        public TwoRoomsRayScene(IEnumerable<MeshRenderer> renderers, Transform leaf, Renderer lantern, bool hardware)
+        public TwoRoomsRayScene(IEnumerable<MeshRenderer> renderers, Transform leaf, Transform windowLeaf, Renderer lantern, bool hardware)
         {
             var rooms = new List<MeshRenderer>();
             var lamp = new List<MeshRenderer>();
             var door = new List<MeshRenderer>();
             foreach (var renderer in renderers)
+            {
+                // Both doors use the same prefab. Instance the first leaf twice, leaving
+                // both stationary frames (but neither moving part) in the walls.
+                if (renderer.transform.IsChildOf(windowLeaf)) continue;
                 (renderer == lantern ? lamp : renderer.transform.IsChildOf(leaf) ? door : rooms).Add(renderer);
+            }
 
             if (hardware)
                 Hardware = new RayTracingAccelerationStructure(new RayTracingAccelerationStructure.Settings(
@@ -66,7 +71,7 @@ namespace HelloWorldRoom
                     RayTracingAccelerationStructure.RayTracingModeMask.Everything, ~0));
             Add(rooms, Vector3.zero, 1);
             LanternRoot = Add(lamp, Vector3.zero, 2);
-            LeafRoot = Add(door, Vector3.left * leaf.localPosition.x, 1);
+            LeafRoot = Add(door, Vector3.left * leaf.localPosition.x, 1, true);
 
             Nodes = Upload(nodes);
             Triangles = Upload(triangles);
@@ -83,10 +88,11 @@ namespace HelloWorldRoom
         }
 
         // Only for the acceleration structure. The compute shader moves the rays.
-        public void Slide(CommandBuffer commands, float shift)
+        public void Slide(CommandBuffer commands, Vector2 shift)
         {
             if (Hardware == null) return;
-            if (sliding is int leaf) Hardware.UpdateInstanceTransform(leaf, Matrix4x4.Translate(Vector3.right * shift));
+            Hardware.UpdateInstanceTransform(sliding, Matrix4x4.Translate(Vector3.right * shift.x));
+            Hardware.UpdateInstanceTransform(windowSliding, Matrix4x4.Translate(new Vector3(shift.y, 0, 8.18f)));
             commands.BuildRayTracingAccelerationStructure(Hardware);
         }
 
@@ -99,7 +105,7 @@ namespace HelloWorldRoom
             return buffer;
         }
 
-        private int Add(List<MeshRenderer> renderers, Vector3 shift, uint mask)
+        private int Add(List<MeshRenderer> renderers, Vector3 shift, uint mask, bool movable = false)
         {
             var source = new List<(Triangle shape, Look look)>();
             foreach (var renderer in renderers) Read(renderer, shift, mask == 2, source);
@@ -121,15 +127,14 @@ namespace HelloWorldRoom
                 triangles.Add(source[i].shape);
                 looks.Add(source[i].look);
             }
-            // The leaf is the last group.
-            sliding = Hardware != null && count > 0 ? Instance(first, count, mask) : null;
+            if (Hardware != null && count > 0) Instance(first, count, mask, movable);
             low = high = null;
             order = null;
             return root;
         }
 
         // The same triangles in the same order, so both ways share the shading.
-        private int Instance(int first, int count, uint mask)
+        private void Instance(int first, int count, uint mask, bool movable)
         {
             var corners = new Vector3[count * 3];
             var index = new int[count * 3];
@@ -149,7 +154,10 @@ namespace HelloWorldRoom
                 enableTriangleCulling = false,
                 subMeshFlags = RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly
             };
-            return Hardware.AddInstance(config, Matrix4x4.identity, null, (uint)first);
+            int instance = Hardware.AddInstance(config, Matrix4x4.identity, null, (uint)first);
+            if (!movable) return;
+            sliding = instance;
+            windowSliding = Hardware.AddInstance(config, Matrix4x4.identity, null, (uint)first);
         }
 
         private void Read(MeshRenderer renderer, Vector3 shift, bool lantern, List<(Triangle, Look)> source)
@@ -171,8 +179,9 @@ namespace HelloWorldRoom
                 var material = renderer.sharedMaterials[Mathf.Min(part, renderer.sharedMaterials.Length - 1)];
                 if (!material) continue;
                 bool tiled = material.HasProperty("_TileMeters");
+                bool pendant = material.HasProperty("_ReededOpal");
                 uint kind = Plain;
-                if (!lantern && material.mainTexture && uvs.Count > 0)
+                if (!lantern && !pendant && material.mainTexture && uvs.Count > 0)
                 {
                     int layer = materials.IndexOf(material);
                     if (layer < 0) { layer = materials.Count; materials.Add(material); }
@@ -218,6 +227,15 @@ namespace HelloWorldRoom
                             bool reflector = part3 > .9f && middle.z > Mathf.Abs(middle.x) && middle.y > -.2f;
                             look.kind |= Lantern | (part3 > .9f && !reflector ? Glass : 0);
                             plain = part3 > .3f && !reflector ? new Color(.233f, .081f, .019f) : new Color(.018f, .015f, .010f);
+                        }
+                        // The ceiling fitting uses the texture only for grain.
+                        if (pendant && colours.Count > i0)
+                        {
+                            float group = colours[i0].r;
+                            look.kind |= Pendant;
+                            if (group > .9f) look.kind |= Glass;
+                            plain = group > .9f ? new Color(.42f,.39f,.34f) :
+                                Color.white * (group > .6f ? .38f : group > .36f ? .195f : .054f);
                         }
                         look.uv0 = Pair(plain.r, plain.g);
                         look.uv1 = Pair(plain.b, 0);

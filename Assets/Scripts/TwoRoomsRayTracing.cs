@@ -43,7 +43,8 @@ namespace HelloWorldRoom
         private Matrix4x4 clipThen;
         private Vector3[] viewThen;
         private readonly Vector4[] valuesThen = new Vector4[Vectors.Length];
-        private float shiftThen;
+        private readonly Vector4[] pendantThen = new Vector4[TwoRoomsLightScattering.PendantCount];
+        private Vector2 shiftThen;
         private bool running, hardware;
 
         private static int[] Ids(params string[] names) => names.Select(Shader.PropertyToID).ToArray();
@@ -113,7 +114,7 @@ namespace HelloWorldRoom
             if (colours) Destroy(colours);
         }
 
-        // The geometry is read once. Later only the leaf of the door moves.
+        // The geometry is read once. Later both leaves move independently.
         private void Load()
         {
             // The ray tracing units of the graphics card, or the compute shader
@@ -131,7 +132,7 @@ namespace HelloWorldRoom
                 .ToLookup(r => r.GetComponent<MeshFilter>().sharedMesh.isReadable);
             foreach (var renderer in readable[false])
                 Debug.LogWarning("Rays pass through " + renderer.name + ". Its mesh needs Read/Write in the import settings.", renderer);
-            scene = new TwoRoomsRayScene(readable[true], lighting.Leaf, lighting.Fixture, hardware);
+            scene = new TwoRoomsRayScene(readable[true], lighting.Leaf, lighting.WindowLeaf, lighting.Fixture, hardware);
             photons = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 2 * Photons + 1, 32);
 
             colours = new RenderTexture(ColourSize, ColourSize, 0, GraphicsFormat.B10G11R11_UFloatPack32)
@@ -209,7 +210,7 @@ namespace HelloWorldRoom
 
             // The light comes from the ordinary mode, the values are the same.
             var block = lighting.Values;
-            float shift = lighting.Leaf.localPosition.x;
+            Vector2 shift = lighting.Shifts;
             bool same = true;
             for (int i = 0; i < Vectors.Length; ++i)
             {
@@ -218,13 +219,19 @@ namespace HelloWorldRoom
                 same &= value.Equals(valuesThen[i]);
                 valuesThen[i] = value;
             }
+            for (int i = 0; i < pendantThen.Length; ++i)
+            {
+                same &= pendantThen[i].Equals(lighting.PendantPower[i]);
+                pendantThen[i] = lighting.PendantPower[i];
+            }
+            commands.SetComputeVectorArrayParam(tracer, "_Pendants", lighting.PendantPositions);
+            commands.SetComputeVectorArrayParam(tracer, "_PendantPower", lighting.PendantPower);
             commands.SetComputeMatrixParam(tracer, "_LampSpace", block.GetMatrix("_LampSpace"));
-            commands.SetComputeFloatParam(tracer, "_Door", block.GetFloat("_Door"));
+            commands.SetComputeVectorParam(tracer, "_TwoRoomsDoors", shift);
             commands.SetComputeFloatParam(tracer, "_PatchInset", block.GetFloat("_PatchInset"));
-            commands.SetComputeFloatParam(tracer, "_LeafShift", shift);
-            // Another light starts the means again. While the door moves, old
-            // frames are soon forgotten.
-            commands.SetComputeFloatParam(tracer, "_Memory", !same ? 1 : shift != shiftThen ? Settling : Settled);
+            // Discard indirect and mirror history the instant either leaf seals its opening.
+            bool sealedDoor = (shift.x <= 0 && shiftThen.x > 0) || (shift.y <= 0 && shiftThen.y > 0);
+            commands.SetComputeFloatParam(tracer, "_Memory", !same || sealedDoor ? 1 : shift != shiftThen ? Settling : Settled);
             shiftThen = shift;
 
             // Rays through the pixel centres, with the jitter of the TAA.

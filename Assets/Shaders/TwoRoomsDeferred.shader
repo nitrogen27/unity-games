@@ -64,6 +64,7 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
             #else
 
             float _TwoRoomsFrame;
+            float4 _TwoRoomsBeam, _TwoRoomsWindow;
             #if defined(TWO_ROOMS_RAYS)
             // Visible part of the lamp and of the sun, see TwoRoomsRayTracing.
             Texture2D<float4> _RayShadow;
@@ -76,7 +77,7 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                 return peak * GammaToLinearSpace(_LightColor.rgb / peak);
             }
 
-            #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE) && defined(SHADOWS_CUBE_IN_DEPTH_TEX) && !defined(TWO_ROOMS_RAYS)
+            #if (defined(POINT) || defined(POINT_COOKIE)) && defined(SHADOWS_CUBE) && defined(SHADOWS_CUBE_IN_DEPTH_TEX) && (!defined(TWO_ROOMS_RAYS) || defined(POINT))
             #define LAMP_SHADOW 1
             // The comparison needs derivatives on the other APIs.
             #if defined(SHADER_API_METAL) || defined(SHADER_API_D3D11)
@@ -126,8 +127,14 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                 float turn = 6.2831853 * frac(52.9829189 *
                     frac(dot(pixel + 5.588238*_TwoRoomsFrame, float2(.06711056,.00583715))));
 
-                // The nearest caster is the door frame, 0.7 m from the bulb.
-                float2 reach = LampSize * max(0, 1/.7 - 1/dist);
+                #if defined(POINT)
+                    const float2 glassSize = DomeSize;
+                    const float nearestCaster = 2.8;
+                #else
+                    const float2 glassSize = LampSize;
+                    const float nearestCaster = .7;
+                #endif
+                float2 reach = glassSize * max(0, 1/nearestCaster - 1/dist);
                 float sum = 0, hits = 0;
                 [unroll] for (int k = 0; k < Search; ++k)
                 {
@@ -140,20 +147,24 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     hits += hit;
                 }
                 // Fully lit or fully covered: most of the picture.
-                SKIP if (hits < 1 || hits >= Search) return hits < 1;
-                float front = sum / hits;
-                float2 spread = LampSize * max(0, 1/front - 1/dist);
-                float lit = 0;
-                [unroll] for (int j = 0; j < Samples; ++j)
+                float visibility = hits < 1 ? 1 : 0;
+                SKIP if (hits >= 1 && hits < Search)
                 {
-                    // Denser in the middle: the opal glass is brightest there.
-                    float2 d = 1.12 * pow((j+.5)/Samples,.72) * spread;
-                    float3 w = dir + u*(d.x*cos(turn+2.399963*j)) + v*(d.y*sin(turn+2.399963*j));
-                    float own = plane * length(w) / dot(axis,w);
-                    own = own > 0 ? own*.985 - .012 : 1e3;
-                    lit += Lit(w, min(own, .5*(front+dist)));
+                    float front = sum / hits;
+                    float2 spread = glassSize * max(0, 1/front - 1/dist);
+                    float lit = 0;
+                    [unroll] for (int j = 0; j < Samples; ++j)
+                    {
+                        // Denser in the middle: the opal glass is brightest there.
+                        float2 d = 1.12 * pow((j+.5)/Samples,.72) * spread;
+                        float3 w = dir + u*(d.x*cos(turn+2.399963*j)) + v*(d.y*sin(turn+2.399963*j));
+                        float own = plane * length(w) / dot(axis,w);
+                        own = own > 0 ? own*.985 - .012 : 1e3;
+                        lit += Lit(w, min(own, .5*(front+dist)));
+                    }
+                    visibility = lit / Samples;
                 }
-                return lit / Samples;
+                return visibility;
             }
             #endif
 
@@ -178,6 +189,13 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     #endif
                 #endif
 
+                #if defined(POINT) || defined(POINT_COOKIE)
+                    float visible = Portal(p,_LightPos.xyz,.025);
+                    if (visible <= 0) return half4(0,0,0,1);
+                #elif defined(DIRECTIONAL) || defined(DIRECTIONAL_COOKIE)
+                    if (!SunPath(p,_TwoRoomsBeam,_TwoRoomsWindow)) return half4(0,0,0,1);
+                #endif
+
                 // The buffers hold display-encoded reflectance with the
                 // dielectric F0 of the Gamma workflow (0.2209 = sRGB of 0.04).
                 float4 gloss = tex2D(_CameraGBufferTexture1,uv);
@@ -192,12 +210,17 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     float3 vec = p - _LightPos.xyz;
                     float r2 = max(1e-4,dot(vec,vec)), dist = sqrt(r2);
                     l = -vec / dist;
-                    // The fixture itself is shaded by TwoRoomsLantern.
-                    atten = LampFalloff(r2,_LightPos.w) * smoothstep(.27,.37,dist);
+                    // Only the wall lantern has a photometric cookie. Each plain
+                    // point is an opal bowl, with its own shadow map and profile.
+                    atten = visible * LampFalloff(r2,_LightPos.w);
                     #if defined(POINT_COOKIE)
-                        atten *= texCUBElod(_LightTexture0, float4(mul(unity_WorldToLight,float4(p,1)).xyz,0)).w;
+                        const float radius = LampSize.x;
+                        atten *= smoothstep(.27,.37,dist)*texCUBElod(_LightTexture0, float4(mul(unity_WorldToLight,float4(p,1)).xyz,0)).w;
+                    #else
+                        const float radius = DomeSize.x;
+                        atten *= DomeIrradiance(l.y,dist);
                     #endif
-                    #if defined(TWO_ROOMS_RAYS)
+                    #if defined(TWO_ROOMS_RAYS) && defined(POINT_COOKIE)
                         atten *= _RayShadow[uint2(i.pos.xy)].x;
                     #elif defined(LAMP_SHADOW)
                         atten *= dot(n,l) > -.2 ? LampShadow(vec, n, i.pos.xy) : 0;
@@ -205,8 +228,8 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     // Highlight of a sphere instead of a point.
                     float3 mirror = reflect(-v,n);
                     float3 offset = vec - dot(vec,mirror)*mirror;
-                    s = normalize(offset * saturate(LampSize.x / max(1e-4,length(offset))) - vec);
-                    energy = rough / saturate(rough + LampSize.x/(2*dist));
+                    s = normalize(offset * saturate(radius / max(1e-4,length(offset))) - vec);
+                    energy = rough / saturate(rough + radius/(2*dist));
                     energy *= energy;
                 #endif
 

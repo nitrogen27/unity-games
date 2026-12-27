@@ -8,25 +8,32 @@
 
 #include "TwoRoomsLight.cginc"
 
-// The solved light transfer, the air and the openings of the two rooms.
+// The solved light transfer, the air and the openings of both rooms and the T corridor.
 // Shared by TwoRoomsLightScattering.shader and TwoRoomsRayTracing.compute,
 // the values come from TwoRoomsLightScattering.cs.
 float4 _Beam, _Window, _Bars, _Opening;
 float4 _Lamp;
+// Ordered like TwoRoomsLightScattering.pendants and the baked response layers.
+static const int PendantCount = 5, Sources = 3 + PendantCount;
+float4 _Pendants[5];     // centre and squared inverse range
+float4 _PendantPower[5];
 float4x4 _LampSpace;
 TextureCube<float4> _Distribution;
 float3 _Tungsten, _Daylight, _Sky;
-float2 _Dust;
-float _PatchInset, _Door;
+float3 _Dust; // entry, window room, corridor
+float _PatchInset;
 // Mean reflectance of floor, ceiling, wall and door.
 float4 _Reflectance[4];
 SamplerState sampler_LinearClamp;
 
 float Square(float x) { return x * x; }
 
-// Extinction per metre. The room open to the outside contains more
-// dust than the entry. Both lights use the same medium and phase.
-float Extinction(float z) { return z < 0 ? _Dust.x : _Dust.y; }
+// The crossbar continues behind both rooms, in its own air volume.
+float Extinction(float3 p)
+{
+    int room = Interior(p);
+    return room == 0 ? _Dust.x : (room == 1 ? _Dust.y : _Dust.z);
+}
 
 // Henyey-Greenstein relative to isotropic scattering. The cosine is
 // between the travelling light and the direction to the eye.
@@ -37,14 +44,18 @@ float Phase(float cosine)
     return (1-g*g) * r*r*r;
 }
 
-float OpticalDepth(float z0, float z1, float distance)
+float OpticalDepth(float3 a, float3 b, float distance)
 {
-    // Fraction of this segment on the far side of the partition.
-    float fraction = saturate(max(z0,z1) / max(abs(z1-z0),1e-5));
-    return distance * lerp(_Dust.x,_Dust.y,fraction);
+    // A visible segment crosses each door plane at most once.
+    int first = Interior(a), last = Interior(b);
+    float2 depths = float2(-min(a.z,b.z), max(a.z,b.z)-WindowDoorZ);
+    float2 fraction = saturate(depths / max(abs(b.z-a.z),1e-5));
+    if (first != 0 && last != 0) fraction.x = 0;
+    if (first != 1 && last != 1) fraction.y = 0;
+    return distance * (_Dust.z + dot(fraction, _Dust.xy - _Dust.z));
 }
 
-float Transmission(float z0, float z1, float distance) { return exp(-OpticalDepth(z0,z1,distance)); }
+float Transmission(float3 a, float3 b, float distance) { return exp(-OpticalDepth(a,b,distance)); }
 
 float Hash(float3 p)
 {
@@ -57,6 +68,7 @@ float Hash(float3 p)
 // axis-aligned box, so only the illuminated interval needs sampling.
 float3 ShaftRadiance(float3 eye, float3 ray, float end, int steps)
 {
+    if (Separated(Interior(eye),1)) return 0;
     float3 origin = float3(eye.x, eye.yz - (eye.x - _Beam.x) * _Beam.yz);
     float3 d = float3(ray.x, ray.yz - ray.x * _Beam.yz);
     float3 rcpD = (step(0, d) * 2 - 1) / max(abs(d), .00001);
@@ -87,28 +99,42 @@ float3 ShaftRadiance(float3 eye, float3 ray, float end, int steps)
         dust += 11 * grain * saturate(1 - 4*dot(frac(mote)-.5, frac(mote)-.5));
         float lit = lerp(halo.x * halo.y, aperture.x * aperture.y, .58);
         float t = start + (i+.5)*segment;
-        float z = eye.z + t*ray.z;
+        float3 worldSample = eye + t*ray;
+        // The beam is clipped to the window room; its fringe cannot continue
+        // through a partition into the corridor or through the far wall.
+        if (Interior(worldSample) != 1) continue;
         float lightPath = distance * length(float3(1,_Beam.yz));
-        density += lit * gap * dust * Transmission(eye.z,z,t) * exp(-Extinction(z)*lightPath);
+        density += lit * gap * dust * Transmission(eye,worldSample,t) * exp(-_Dust.y*lightPath);
     }
     // The dust is neutral, so the beam keeps the colour of the sun.
     float phase = Phase(-dot(normalize(float3(1,_Beam.yz)),ray));
-    return _Daylight * (.25 * phase * Extinction(1) * density * segment);
+    return _Daylight * (.25 * phase * _Dust.y * density * segment);
 }
 
 // Angular distribution of the lamp, w from the bulb.
 float Distribution(float3 w) { return _Distribution.SampleLevel(sampler_LinearClamp, mul((float3x3)_LampSpace,w), 0).a; }
 
-// Six faces per interior, two door states for the lamp, the sun and
-// the sky. RGB stores irradiance after reflection, A stores direct
-// irradiance for glossy rays. Six more layers store the moments.
+// Four states per source: closed, entry open, window open, both open.
+// Interpolate energy by the clear width between each leaf and its jamb.
 Texture2D<float4> _Transport;
 
 float4 Transfer(float2 uv, int layer)
 {
-    uv.y += layer / 12.0;
-    return lerp(_Transport.SampleLevel(sampler_LinearClamp,uv,0),
-        _Transport.SampleLevel(sampler_LinearClamp,uv + float2(0,1/12.0),0),_Door);
+    float2 open = saturate((_TwoRoomsDoors - (1.8-DoorHalf))/(2*DoorHalf));
+    float2 stepUV = float2(0,1.0/(8*Sources));
+    uv += stepUV*layer;
+    // Outside the short sliding interval only one of the four solves is needed.
+    bool moving = any(open != floor(open));
+    float2 at = moving ? uv : uv + stepUV*(open.x+2*open.y);
+    float4 value = _Transport.SampleLevel(sampler_LinearClamp,at,0);
+    [branch] if (moving)
+    {
+        float4 b = _Transport.SampleLevel(sampler_LinearClamp,uv+stepUV,0);
+        float4 c = _Transport.SampleLevel(sampler_LinearClamp,uv+2*stepUV,0);
+        float4 d = _Transport.SampleLevel(sampler_LinearClamp,uv+3*stepUV,0);
+        value = lerp(lerp(value,b,open.x),lerp(c,d,open.x),open.y);
+    }
+    return value;
 }
 
 float DirectionalWeight(float3 n, float4 moment)
@@ -122,8 +148,10 @@ float DirectionalWeight(float3 n, float4 moment)
 // reflectance there.
 float2 Patch(float3 p, float3 n, out float3 rho)
 {
-    float room = step(0, p.z);
-    float3 t = saturate((p - float3(-4.153846, 0, lerp(-7.7,.49,room))) / float3(8.307692,4.2,7.21));
+    int room = Interior(p);
+    float3 low, high;
+    InteriorBounds(room,low,high);
+    float3 t = saturate((p-low)/(high-low));
     float3 an = abs(n);
     float face;
     float2 uv;
@@ -138,7 +166,7 @@ float2 Patch(float3 p, float3 n, out float3 rho)
     {
         face = n.z > 0 ? 4 : 5;
         uv = t.xy;
-        if (abs(p.z) < .51 && abs(p.x) < 1.73 && p.y < 3.73)
+        if (min(abs(p.z),abs(p.z-WindowDoorZ)) < .51 && abs(p.x) < 1.73 && p.y < 3.73)
             rho = _Reflectance[3].rgb;
     }
     else
@@ -146,33 +174,25 @@ float2 Patch(float3 p, float3 n, out float3 rho)
         face = n.x > 0 ? 0 : 1;
         uv = t.zy;
     }
-    return (float2(face,room) + clamp(uv,_PatchInset,1-_PatchInset)) / float2(6,24);
+    return (float2(face,room) + clamp(uv,_PatchInset,1-_PatchInset)) / float2(6,32*Sources);
 }
 
 float3 FaceLight(float3 p, float3 n, bool outgoing)
 {
     float3 rho;
     float2 uv = Patch(p, n, rho);
-    float3 source[3] = { _Tungsten, _Daylight, _Sky };
     float3 sum = 0;
-    [unroll] for (int k = 0; k < 3; ++k)
+    [loop] for (int k = 0; k < Sources; ++k)
     {
-        float4 light = Transfer(uv, 2*k);
-        if (outgoing) sum += source[k] * (light.rgb + light.a);
-        else sum += source[k] * light.rgb * DirectionalWeight(n, Transfer(uv, 2*k + 6));
+        int home = k == 0 ? 0 : (k < 3 ? 1 : 2);
+        if (Separated(Interior(p),home)) continue;
+        float3 power = k == 0 ? _Tungsten : (k == 1 ? _Daylight : _Sky);
+        if (k >= 3) power = _PendantPower[k-3].rgb;
+        float4 light = Transfer(uv, 4*k);
+        if (outgoing) sum += power * (light.rgb + light.a);
+        else sum += power * light.rgb * DirectionalWeight(n, Transfer(uv, 4*k + 4*Sources));
     }
     return outgoing ? rho*sum : sum;
-}
-
-// Test the two reveals and the actual moving edge of the leaf.
-float Portal(float3 a, float3 b, float softness)
-{
-    if ((a.z < 0) == (b.z < 0)) return 1;
-    float2 slope = (b.xy - a.xy) / (b.z - a.z);
-    float2 at = a.xy - a.z*slope;
-    float2 border = float2(1.73 - abs(at.x), 3.73 - at.y) - abs(slope)*.49;
-    float gap = min(min(border.x,border.y), 3.58*_Door - 1.8 - at.x);
-    return smoothstep(-softness,softness,gap) * saturate(20*_Door);
 }
 
 // Part of the window seen from p past the edges of the inner and the
