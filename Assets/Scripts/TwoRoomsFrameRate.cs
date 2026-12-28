@@ -44,8 +44,9 @@ namespace HelloWorldRoom
             previousSync = QualitySettings.vSyncCount;
             previousFiltering = QualitySettings.anisotropicFiltering;
             raster = lighting && !lighting.UsingHardware;
-            QualitySettings.vSyncCount = raster ? 0 : 1;
-            Application.targetFrameRate = raster ? 120 : -1;
+            // Present on the display refresh: a free-running 120 fps limit paces motion unevenly.
+            QualitySettings.vSyncCount = 1;
+            Application.targetFrameRate = -1;
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
 #if UNITY_EDITOR
             ConfigureGameViewSync();
@@ -102,7 +103,7 @@ namespace HelloWorldRoom
                 if (syncProperty?.CanWrite != true || !syncProperty.CanRead) continue;
                 gameView = window;
                 previousGameSync = GameViewSync;
-                syncProperty.SetValue(window, !raster);
+                syncProperty.SetValue(window, true);
                 break;
             }
         }
@@ -114,11 +115,9 @@ namespace HelloWorldRoom
             if (!(hz > 0)) hz = (float)Screen.currentResolution.refreshRateRatio.value;
             if (!(hz > 0) || Mathf.Approximately(RefreshHz, hz)) return;
             RefreshHz = hz;
-            // Leave room for the raster controller to detect spare capacity at 60 Hz.
-            if (raster) Application.targetFrameRate = Mathf.Max(120, Mathf.RoundToInt(hz));
             stable = slow = retryDelay = 0;
 #if UNITY_EDITOR
-            if (!raster && !GameViewSync) Application.targetFrameRate = Mathf.RoundToInt(hz);
+            if (!GameViewSync) Application.targetFrameRate = Mathf.RoundToInt(hz);
 #endif
         }
 
