@@ -53,9 +53,15 @@ Shader "WolfMini/Two Rooms Atmosphere"
 
                 // Integrate only the visible stretch of each ray. Moving blockers and
                 // the bars of the window are read from the current directional map.
+                bool sunHaze = _TRRayShadows > 0.5;
                 #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)
+                    sunHaze = true;
+                #endif
+                if (sunHaze)
+                {
                     Light sun = GetMainLight();
                     int steps = (int)_ScatteringParams.z;
+                    if (_TRRayShadows > 0.5 && _TRSunSteps > 0) steps = (int)_TRSunSteps;
                     float dt = end / steps;
                     float2 noiseUV = positionCS.xy + 5.588 * floor(frac(_Time.y * 7.5) * 8);
                     float jitter = frac(52.982 * frac(dot(noiseUV, float2(.06711056,.00583715))));
@@ -74,12 +80,12 @@ Shader "WolfMini/Two Rooms Atmosphere"
                     [loop] for (int j = 0; j < steps; ++j)
                     {
                         float3 p = eye + ray * ((j + jitter) * dt);
-                        float4 coord = TransformWorldToShadowCoord(p, false);
-                        illuminated += SampleMainLightRealtimeShadow(coord, false);
+                        if (_TRRayShadows > 0.5) { if (any(sun.color > 0)) illuminated += TRTrace(p, sun.direction, 1000); }
+                        else illuminated += SampleMainLightRealtimeShadow(TransformWorldToShadowCoord(p, false), false);
                     }
                     float phase = .21 + .79 * pow(saturate(dot(ray,sun.direction)), 4.0);
                     value += sun.color * (illuminated * dt * phase * _SunScatter);
-                #endif
+                }
 
                 // Approximate single scattering near a punctual source by integrating
                 // its inverse-square falloff and testing visibility near the peak.
