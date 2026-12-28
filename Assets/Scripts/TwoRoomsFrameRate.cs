@@ -30,6 +30,8 @@ namespace HelloWorldRoom
 
         private GUIStyle style;
         private string text = "FPS --";
+        private TwoRoomsLightingMode lighting;
+        private bool raster;
         private float elapsed;
         private int frames;
 
@@ -37,15 +39,18 @@ namespace HelloWorldRoom
 
         private void OnEnable()
         {
+            lighting = GetComponent<TwoRoomsLightingMode>();
             limitBefore = Application.targetFrameRate;
             previousSync = QualitySettings.vSyncCount;
             previousFiltering = QualitySettings.anisotropicFiltering;
-            QualitySettings.vSyncCount = 1;
-            Application.targetFrameRate = -1;
+            raster = lighting && !lighting.UsingHardware;
+            QualitySettings.vSyncCount = raster ? 0 : 1;
+            Application.targetFrameRate = raster ? 120 : -1;
             QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
 #if UNITY_EDITOR
-            EnableGameViewSync();
+            ConfigureGameViewSync();
 #endif
+            RefreshHz = 0;
             ReadDisplay();
             // Only mipmapped surface maps already authored for AF. Skip lookup tables,
             // render targets, point-filtered art and objects belonging to other scenes.
@@ -88,7 +93,7 @@ namespace HelloWorldRoom
         private bool previousGameSync;
         public bool GameViewSync => gameView && (bool)syncProperty.GetValue(gameView);
 
-        private void EnableGameViewSync()
+        private void ConfigureGameViewSync()
         {
             foreach (var window in Resources.FindObjectsOfTypeAll<UnityEditor.EditorWindow>())
             {
@@ -97,7 +102,7 @@ namespace HelloWorldRoom
                 if (syncProperty?.CanWrite != true || !syncProperty.CanRead) continue;
                 gameView = window;
                 previousGameSync = GameViewSync;
-                syncProperty.SetValue(window, true);
+                syncProperty.SetValue(window, !raster);
                 break;
             }
         }
@@ -109,9 +114,11 @@ namespace HelloWorldRoom
             if (!(hz > 0)) hz = (float)Screen.currentResolution.refreshRateRatio.value;
             if (!(hz > 0) || Mathf.Approximately(RefreshHz, hz)) return;
             RefreshHz = hz;
+            // Leave room for the raster controller to detect spare capacity at 60 Hz.
+            if (raster) Application.targetFrameRate = Mathf.Max(120, Mathf.RoundToInt(hz));
             stable = slow = retryDelay = 0;
 #if UNITY_EDITOR
-            if (!GameViewSync) Application.targetFrameRate = Mathf.RoundToInt(hz);
+            if (!raster && !GameViewSync) Application.targetFrameRate = Mathf.RoundToInt(hz);
 #endif
         }
 
@@ -127,7 +134,7 @@ namespace HelloWorldRoom
         // then back off to the authored 8x and avoid oscillation near the limit.
         private void Adapt(float seconds)
         {
-            if (mode != Filtering.Auto || RefreshHz <= 0 || !Application.isFocused) return;
+            if (raster || mode != Filtering.Auto || RefreshHz <= 0 || !Application.isFocused) return;
             retryDelay -= seconds;
             stable = Fps >= RefreshHz * .98f ? stable + seconds : 0;
             slow = Fps < RefreshHz * .92f ? slow + seconds : 0;
@@ -147,7 +154,7 @@ namespace HelloWorldRoom
             Fps = frames / elapsed;
             ReadDisplay();
             Adapt(elapsed);
-            text = $"FPS {Fps:0}   /   {RefreshHz:0.#} Hz";
+            text = $"FPS {Fps:0} / {RefreshHz:0.#} Hz   {(lighting ? lighting.ModeName : "RT OFF")}";
             elapsed = 0;
             frames = 0;
         }
@@ -156,10 +163,10 @@ namespace HelloWorldRoom
         {
             if (Event.current.type != EventType.Repaint) return;
             float scale = Mathf.Clamp(Screen.height / 540f, 1, 2);
-            var plate = new Rect(Screen.width - 182 * scale, 10 * scale, 172 * scale, 28 * scale);
+            var plate = new Rect(Screen.width - 244 * scale, 10 * scale, 234 * scale, 28 * scale);
             style ??= new GUIStyle { fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             style.fontSize = Mathf.RoundToInt(Mathf.Min(14 * scale, 24));
-            style.normal.textColor = Fps < .95f * RefreshHz ? new Color(1, .62f, .36f) : Color.white;
+            style.normal.textColor = Fps < (raster ? 59.5f : .95f * RefreshHz) ? new Color(1, .62f, .36f) : Color.white;
             // The plate, its frame of two pixels and the reading.
             Fill(plate, new Color(.02f, .025f, .035f, .76f), 0);
             Fill(plate, new Color(.42f, .48f, .62f, .92f), 2);

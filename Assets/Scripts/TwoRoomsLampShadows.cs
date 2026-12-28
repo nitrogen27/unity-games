@@ -1,3 +1,4 @@
+#if !UNITY_6000_7_OR_NEWER
 using System;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -109,3 +110,5 @@ namespace HelloWorldRoom
         }
     }
 }
+
+#endif

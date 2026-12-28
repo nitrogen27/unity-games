@@ -31,7 +31,7 @@ Material:
         m_Texture: {fileID: 2800000, guid: 347feb03db2a487daa8c72f94fa2171e, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
-    - _MainTex:
+    - _BaseMap:
         m_Texture: {fileID: 2800000, guid: bdcb629601efc4350bbf63b5094bdf0f, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
@@ -42,6 +42,7 @@ Material:
     - _Saturation: 0.62
     - _TileMeters: 6.1
     m_Colors:
+    - _BaseColor: {r: 1.38, g: 1.38, b: 1.38, a: 1}
     - _Origin: {r: 0.42504883, g: 0.11206055, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1

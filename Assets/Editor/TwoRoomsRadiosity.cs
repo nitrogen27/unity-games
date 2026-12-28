@@ -1,3 +1,4 @@
+#if !UNITY_6000_7_OR_NEWER
 using UnityEditor;
 using UnityEngine;
 using static UnityEngine.Mathf;
@@ -406,3 +407,5 @@ namespace HelloWorldRoom.Editor
         }
     }
 }
+
+#endif

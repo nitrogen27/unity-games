@@ -1,3 +1,4 @@
+#if !UNITY_6000_7_OR_NEWER
 using UnityEngine;
 
 namespace HelloWorldRoom
@@ -143,3 +144,5 @@ namespace HelloWorldRoom
         }
     }
 }
+
+#endif

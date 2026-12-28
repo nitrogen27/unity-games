@@ -1,3 +1,4 @@
+#if !UNITY_6000_7_OR_NEWER
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -366,3 +367,5 @@ namespace HelloWorldRoom
             Mathf.Clamp((int)((low[id][axis] + high[id][axis] - from) * scale), 0, Bins - 1);
     }
 }
+
+#endif

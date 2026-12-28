@@ -31,7 +31,7 @@ Material:
         m_Texture: {fileID: 2800000, guid: 06409a05095046179f4effddb6ba5312, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
-    - _MainTex:
+    - _BaseMap:
         m_Texture: {fileID: 2800000, guid: 9f22b19dbfa9d47d3810f78932a0c484, type: 3}
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}

@@ -5019,7 +5019,9 @@ namespace WolfMini.Level
             light.shadows = shadows;
             light.cullingMask = LampLightingMask;
             light.renderMode = LightRenderMode.ForcePixel;
+#if UNITY_EDITOR
             light.lightmapBakeType = LightmapBakeType.Realtime;
+#endif
             if (shadows != LightShadows.None)
             {
                 light.shadowBias = 0.035f;

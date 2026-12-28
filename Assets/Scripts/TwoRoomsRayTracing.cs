@@ -1,3 +1,4 @@
+#if !UNITY_6000_7_OR_NEWER
 using System.Linq;
 using UnityEngine;
 using UnityEngine.Experimental.Rendering;
@@ -389,3 +390,5 @@ namespace HelloWorldRoom
         private void Run(int kernel, int w, int h) => commands.DispatchCompute(tracer, kernel, (w + 7) / 8, (h + 7) / 8, 1);
     }
 }
+
+#endif
