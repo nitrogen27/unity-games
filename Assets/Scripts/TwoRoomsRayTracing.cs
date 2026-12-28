@@ -46,6 +46,23 @@ namespace HelloWorldRoom
         private readonly Vector4[] pendantThen = new Vector4[TwoRoomsLightScattering.PendantCount];
         private Vector2 shiftThen;
         private bool running, hardware;
+        private TwoRoomsRayPanel panel;
+        private TwoRoomsTemporalAA temporal;
+        private Vector2 lastShape;
+        private int lastView;
+
+        // Runtime preset selection also available to the Unity editor bridge.
+        public enum Look { Custom = -1, Natural, Cinematic, UltraRTX }
+        public Look Preset
+        {
+            get => panel == null ? Look.Custom : (Look)panel.Preset;
+            set
+            {
+                if (panel == null || !lighting || value < Look.Natural || value > Look.UltraRTX) return;
+                panel.Apply((int)value, ref samples);
+                rayTracing = true;
+            }
+        }
 
         private static int[] Ids(params string[] names) => names.Select(Shader.PropertyToID).ToArray();
 
@@ -67,12 +84,17 @@ namespace HelloWorldRoom
         {
             view = GetComponent<Camera>();
             film = GetComponent<TwoRoomsFilm>();
+            temporal = GetComponent<TwoRoomsTemporalAA>();
+            panel = new TwoRoomsRayPanel(film, lighting);
         }
 
         private void Update()
         {
             if (Input.GetKeyDown(key)) rayTracing = !rayTracing;
+            if (Input.GetKeyDown(KeyCode.F2)) panel.Toggle();
         }
+
+        private void OnGUI() => panel.Draw(ref rayTracing, ref samples, running && hardware);
 
         private void OnPreRender()
         {
@@ -87,6 +109,8 @@ namespace HelloWorldRoom
                 return;
             }
             if (!running) Begin();
+            if (lastView != panel.View && temporal) temporal.ResetHistory();
+            lastView = panel.View;
             Record();
             Shader.EnableKeyword(Keyword);
         }
@@ -96,6 +120,7 @@ namespace HelloWorldRoom
         private void Begin()
         {
             running = true;
+            if (temporal) temporal.ResetHistory();
             commands = new CommandBuffer { name = "TwoRooms rays" };
             view.AddCommandBuffer(CameraEvent.BeforeLighting, commands);
             if (scene == null) Load();
@@ -106,6 +131,7 @@ namespace HelloWorldRoom
         {
             if (!running) return;
             running = false;
+            if (temporal) temporal.ResetHistory();
             view.RemoveCommandBuffer(CameraEvent.BeforeLighting, commands);
             commands.Release();
             Release();
@@ -114,6 +140,7 @@ namespace HelloWorldRoom
 
         private void OnDisable()
         {
+            panel?.Close();
             Shader.DisableKeyword(Keyword);
             Stop();
             scene?.Dispose();
@@ -220,7 +247,15 @@ namespace HelloWorldRoom
             // The light comes from the ordinary mode, the values are the same.
             var block = lighting.Values;
             Vector2 shift = lighting.Shifts;
-            bool same = true;
+            // Only a change to the ray distribution invalidates the accumulated samples.
+            // Gains and diagnostic views are applied when compositing.
+            var settings = panel.Settings;
+            var shape = new Vector2(settings.z, settings.w);
+            bool same = shape == lastShape;
+            lastShape = shape;
+            commands.SetComputeVectorParam(tracer, "_TwoRoomsRaySettings", settings);
+            commands.SetGlobalVector("_TwoRoomsRaySettings", settings);
+            commands.SetGlobalInt("_TwoRoomsRayView", panel.View);
             for (int i = 0; i < Vectors.Length; ++i)
             {
                 var value = block.GetVector(Vectors[i]);
@@ -246,9 +281,13 @@ namespace HelloWorldRoom
             // Rays through the pixel centres, with the jitter of the TAA.
             var lens = view.projectionMatrix;
             var pose = view.cameraToWorldMatrix;
-            Vector3 Ray(float x, float y) => pose.MultiplyVector(new Vector3((x + lens.m02) / lens.m00, (y + lens.m12) / lens.m11, -1));
-            Vector3 corner = Ray(-1 + 1f / width, -1 + 1f / height);
-            var rays = new[] { view.transform.position, corner, Ray(-1 + 3f / width, -1 + 1f / height) - corner, Ray(-1 + 1f / width, -1 + 3f / height) - corner };
+            var corner = pose.MultiplyVector(new Vector3(
+                (-1 + 1f / width + lens.m02) / lens.m00, (-1 + 1f / height + lens.m12) / lens.m11, -1));
+            // Subtracting neighbouring rays amplifies jitter-dependent rounding across the
+            // screen. Compute the steps directly so a wall stays on the same side of a portal.
+            var across = pose.MultiplyVector(new Vector3(2f / (width * lens.m00), 0, 0));
+            var up = pose.MultiplyVector(new Vector3(0, 2f / (height * lens.m11), 0));
+            var rays = new[] { view.transform.position, corner, across, up };
             var clip = view.nonJitteredProjectionMatrix * view.worldToCameraMatrix;
             bool first = viewThen == null;
             for (int i = 0; i < 4; ++i)

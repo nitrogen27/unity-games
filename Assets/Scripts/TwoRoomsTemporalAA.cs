@@ -25,6 +25,8 @@ namespace HelloWorldRoom
         private int lastFrame;
         private bool jittered;
 
+        internal void ResetHistory() => samples = 0;
+
         private void OnEnable()
         {
             view = GetComponent<Camera>();

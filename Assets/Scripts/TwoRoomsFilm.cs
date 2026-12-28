@@ -10,11 +10,11 @@ namespace HelloWorldRoom
     public sealed class TwoRoomsFilm : MonoBehaviour
     {
         [SerializeField] private Shader lightingShader, filmShader;
-        [SerializeField, Range(-4, 6), Tooltip("Fixed exposure in stops")] private float exposure = 2.2f;
-        [SerializeField, Range(2500, 8000), Tooltip("Neutral colour temperature in kelvin")] private float whiteBalance = 5600;
-        [SerializeField, Range(0, .2f), Tooltip("Part of the light scattered by the lens")] private float glare = .06f;
-        [SerializeField, Range(.8f, 1.5f)] private float contrast = 1.05f;
-        [SerializeField, Range(.5f, 1.5f)] private float saturation = 1.2f;
+        [SerializeField, Range(-4, 6), Tooltip("Fixed exposure in stops")] internal float exposure = 2.2f;
+        [SerializeField, Range(2500, 8000), Tooltip("Neutral colour temperature in kelvin")] internal float whiteBalance = 5600;
+        [SerializeField, Range(0, .2f), Tooltip("Part of the light scattered by the lens")] internal float glare = .06f;
+        [SerializeField, Range(.8f, 1.5f)] internal float contrast = 1.05f;
+        [SerializeField, Range(.5f, 1.5f)] internal float saturation = 1.2f;
 
         private const string LinearKeyword = "TWO_ROOMS_LINEAR";
         private const int Levels = 6;

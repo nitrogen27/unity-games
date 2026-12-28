@@ -19,6 +19,11 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             #include "TwoRoomsTransfer.cginc"
             #include "TwoRoomsRays.cginc"
 
+            #if defined(TWO_ROOMS_RAYS)
+                Texture2D<float4> _RayShadow;
+                int _TwoRoomsRayView; // 0 composite, 1 reflections, 2 diffuse, 3 shadow masks
+            #endif
+
             // Shadow maps of the ceiling lamps, see TwoRoomsLampShadows.cs.
             #define LAMP_SHADOW 1
             static const int Search = 6, Samples = 8;
@@ -75,7 +80,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             // Integrate the visible window once for both the diffuse and the
             // specular response. The form factor uses the uncovered area of
             // the aperture, in the same units as the diffuse transport bake.
-            float3 WindowReturn(float3 p, float3 n, float3 v, float3 albedo, float4 spec)
+            float3 WindowReturn(float3 p, float3 n, float3 glossy, float3 v, float3 albedo, float4 spec)
             {
                 if (Separated(Interior(p),1)) return 0;
                 float4 window = VisibleWindow(p);
@@ -87,7 +92,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 }
                 float2 size = max(0, window.yw - window.xz);
                 float area = size.x * size.y * (1 - 16*_Bars.z / (_Opening.w-_Opening.z)) / 8;
-                float NoV = max(.001, dot(n,v));
+                float NoV = max(.001, dot(glossy,v));
                 float a2 = max(.004, Square(Square(1-spec.a)));
                 float3 sum = 0;
                 [unroll] for (int k = 0; k < 8; ++k)
@@ -97,7 +102,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     float3 delta = w-p;
                     float r2 = max(.0001,dot(delta,delta));
                     float3 l = delta * rsqrt(r2);
-                    float NoL = saturate(dot(n,l));
+                    float NoL = saturate(dot(glossy,l));
                     float solidAngle = area * saturate(-l.x) / (r2 + area/UNITY_PI);
                     #if defined(TWO_ROOMS_RAYS)
                         const float visibility = 1;
@@ -105,7 +110,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                         float visibility = Portal(p,w,.12);
                     #endif
                     float3 h = (l+v) * rsqrt(max(.00001,dot(l+v,l+v)));
-                    float NoH = saturate(dot(n,h));
+                    float NoH = saturate(dot(glossy,h));
                     // Broaden the GGX lobe by the solid angle of one sample.
                     float width = min(1,a2 + solidAngle/(4*UNITY_PI));
                     float D = width / (UNITY_PI * Square(1+(width-1)*NoH*NoH));
@@ -115,9 +120,9 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     float3 F = lerp(spec.rgb,1,pow(1-saturate(dot(v,h)),5));
                     #if defined(TWO_ROOMS_RAYS)
                         // The mirror rays see the window itself in smooth surfaces.
-                        F *= smoothstep(.15,.4,1-spec.a);
+                        F *= smoothstep(.15,.4,1-spec.a) * _TwoRoomsRaySettings.x;
                     #endif
-                    sum += (albedo/UNITY_PI + D*G*F) * (NoL * solidAngle * visibility);
+                    sum += (albedo/UNITY_PI * saturate(dot(n,l)) + D*G*F * NoL) * (solidAngle * visibility);
                 }
                 return sum * _Sky;
             }
@@ -236,10 +241,16 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
             #endif
 
             // Direct light of the ceiling lamps.
-            float3 Lamps(float3 p, float3 n, float3 v, float3 albedo, float4 spec, float grain)
+            float3 Lamps(float3 p, float3 n, float3 v, float3 albedo, float4 spec, float grain, out float visibility)
             {
+                visibility = 0;
                 if (Separated(Interior(p),2)) return 0;
                 float3 sum = 0;
+                float2 size = DomeSize;
+                #if defined(TWO_ROOMS_RAYS)
+                    size *= _TwoRoomsRaySettings.z;
+                #endif
+                float weight = 0;
                 [loop] for (uint j = 0; j < (uint)PendantCount; ++j)
                 {
                     if (!any(_PendantPower[j].rgb > 0)) continue;
@@ -250,7 +261,10 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     if (light <= 0 || dot(n,l) <= -.2) continue;
                     light *= Portal(p,_Pendants[j].xyz,.025);
                     if (light <= 0) continue;
-                    light *= LampShadow(vec, dist, n, grain, DomeSize, 2.8, j);
+                    float mask = LampShadow(vec, dist, n, grain, size, 2.8, j);
+                    visibility += light * mask;
+                    weight += light;
+                    light *= mask;
                     if (light <= 0) continue;
                     // Half the glass: its mean point, not its edge, matches the
                     // reflection integrated over the whole dome. Flush lamps graze the
@@ -260,6 +274,7 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     float3 s = SphereHighlight(vec, dist, n, v, 1-spec.a, .5*DomeSize.x, energy);
                     sum += _PendantPower[j].rgb * (light * Reflected(albedo, spec.rgb, 1-spec.a, n, v, l, s, saturate(dot(n,l)), energy));
                 }
+                visibility /= max(1e-6, weight);
                 return sum;
             }
 
@@ -272,13 +287,22 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                     Collected(uv*_ScreenParams.xy, plane, light, moment);
                     // The relief turns the surface towards or away from that light.
                     float3 even = light.rgb * clamp(dot(n,moment) / max(1e-6,dot(plane,moment)), 0, 2);
-                    float3 window = WindowReturn(p,n,-ray,diffuse.rgb,spec) * light.a;
-                    mirror.rgb = lerp(even,mirror.rgb,saturate(2*mirror.a)*smoothstep(.65,.45,rough)) + MirroredSky(uv*_ScreenParams.xy,p,plane,n,ray,rough) * saturate(8*light.a);
-                    return (diffuse.rgb*even + window + mirror.rgb*EvenReflectance(spec.rgb,rough,saturate(dot(-ray,n)))) * diffuse.a;
+                    float wall = WallFootprint(plane,spec.a);
+                    float3 glossy = ReflectionNormal(plane,n,wall);
+                    rough = RayRoughness(spec.a);
+                    // Integrate the broad reflection of the window deterministically
+                    // on stone. Use the same split in both terms to conserve energy.
+                    float windowRough = max(rough,.4*wall);
+                    spec.a = 1-windowRough;
+                    diffuse.rgb *= _TwoRoomsRaySettings.y;
+                    float3 window = WindowReturn(p,n,glossy,-ray,diffuse.rgb,spec) * light.a;
+                    mirror.rgb = lerp(even,mirror.rgb,saturate(2*mirror.a)*smoothstep(.65,.45,rough)) + MirroredSky(uv*_ScreenParams.xy,p,plane,glossy,ray,windowRough) * saturate(8*light.a);
+                    float3 reflection = mirror.rgb*EvenReflectance(spec.rgb,rough,saturate(dot(-ray,glossy)));
+                    return (diffuse.rgb*even + window + reflection*_TwoRoomsRaySettings.x) * diffuse.a;
                 #else
                 float3 indirect = Gathered(p,n);
                 float3 result = diffuse.rgb * indirect;
-                result += WindowReturn(p,n,-ray,diffuse.rgb,spec);
+                result += WindowReturn(p,n,n,-ray,diffuse.rgb,spec);
                 float f = pow(1-saturate(dot(-ray,n)),5);
                 float3 fresnel = lerp(spec.rgb,max(spec.rgb,spec.a),f);
                 float3 reflection = Reflection(p,reflect(ray,n));
@@ -427,6 +451,9 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                 // clear depth sample through the real window can see the sky.
                 if (depth >= _ProjectionParams.z*.9999)
                 {
+                    #if defined(TWO_ROOMS_RAYS)
+                        if (_TwoRoomsRayView != 0) return 0;
+                    #endif
                     end = (eye.x-_Beam.x)/max(.0001,-ray.x);
                     p = eye + ray*end;
                     bool throughWindow = ray.x < 0 && end > 0 && all(p.yz >= _Opening.xz) && all(p.yz <= _Opening.yw);
@@ -448,8 +475,22 @@ Shader "Hidden/Wolf/Two Rooms Light Scattering"
                         diffuse.rgb = GammaToLinearSpace(diffuse.rgb / (1 - unity_ColorSpaceDielectricSpec.r)) * .96;
                         spec.rgb = GammaToLinearSpace(spec.rgb);
                     #endif
-                    surface = Lamps(p,n,-ray,diffuse.rgb,spec,grain)
-                        + Bounce(i.uv,p,ray,diffuse,spec,n) * (1-occlusion);
+                    // Alpha zero replaces the deferred buffer in an isolated view.
+                    #if defined(TWO_ROOMS_RAYS)
+                        if (_TwoRoomsRayView == 1 || _TwoRoomsRayView == 2)
+                            return float4(Bounce(i.uv,p,ray,diffuse,spec,n),0);
+                    #endif
+                    float visibility;
+                    surface = Lamps(p,n,-ray,diffuse.rgb,spec,grain,visibility);
+                    #if defined(TWO_ROOMS_RAYS)
+                        if (_TwoRoomsRayView == 3)
+                        {
+                            float2 masks = _RayShadow[uint2(i.position.xy)].xy;
+                            float lit = Interior(p) == 0 ? masks.x : Interior(p) == 1 ? masks.y : visibility;
+                            return float4(lit.xxx,0);
+                        }
+                    #endif
+                    surface += Bounce(i.uv,p,ray,diffuse,spec,n) * (1-occlusion);
                 }
 
                 float clear = Transmission(eye,eye+ray*end,end);

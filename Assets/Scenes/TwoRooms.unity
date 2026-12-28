@@ -3220,7 +3220,6 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 95c1efc1fd5f74ecf8835bf412e0421d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HelloWorldRoom.TwoRoomsFrameRate
-  limit: 120
 --- !u!1 &1868110877
 GameObject:
   m_ObjectHideFlags: 0

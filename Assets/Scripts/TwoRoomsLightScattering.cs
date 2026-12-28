@@ -27,7 +27,7 @@ namespace HelloWorldRoom
         [SerializeField, Tooltip("Colour of the sky behind the window")]
         private Color sky = new Color(.84f, .876f, 1);
         [SerializeField, Range(0, 2), Tooltip("Radiance of the sky relative to the sunlight")]
-        private float skyLevel = .8f;
+        internal float skyLevel = .8f;
         [SerializeField, Tooltip("Extinction of the dust per metre: entry, window room")]
         private Vector2 dust = new Vector2(.002f, .006f);
 

@@ -88,7 +88,7 @@ float3 LampPoint(float3 l, float2 xi)
     float3 u = normalize(cross(l,float3(0,1,0)) + float3(1e-4,0,0)), v = cross(u,l);
     float s, c;
     sincos(6.2831853*xi.x, s, c);
-    float2 d = 1.12*pow(xi.y,.72) * LampSize * float2(c,s);
+    float2 d = 1.12*pow(xi.y,.72) * LampSize * _TwoRoomsRaySettings.z * float2(c,s);
     return _Lamp.xyz + u*d.x + v*d.y;
 }
 
@@ -100,7 +100,7 @@ float3 SunRay(float2 xi)
     Frame(d,u,v);
     float s, c;
     sincos(6.2831853*xi.x, s, c);
-    return normalize(d + (u*c + v*s) * (.00465*sqrt(xi.y)));
+    return normalize(d + (u*c + v*s) * (.00465*sqrt(xi.y)*_TwoRoomsRaySettings.z));
 }
 
 // Only this oblique prism behind the window can receive the sun.
@@ -343,6 +343,7 @@ float Metres(float raw) { return 1/(raw*_DepthScale.x + _DepthScale.y); }
             if (hit.id != Miss) result.z = max(result.z,.0093*hit.t);
         }
     }
+    result.z *= _TwoRoomsRaySettings.z; // Keep the denoiser's penumbra in sync.
     _Out0[px] = result;
 }
 
@@ -673,12 +674,12 @@ static const float Dull = .65;
     uint2 px = min(cell*2 + uint2(turn & 1, (turn >> 1) ^ (turn & 1)), _RaySize-1);
     if (any(cell*2 >= _RaySize)) return;
     uint2 plane = _RayPlanes[px];
-    float z = asfloat(plane.x), rough = 1-_Specular[px].a;
+    float z = asfloat(plane.x), rough = RayRoughness(_Specular[px].a);
     float4 mirror = 0, from = 0;
     if (z < Outside && rough < Dull && HasEmitter(Position(px,z)))
     {
         float3 ray = normalize(PixelRay(px)), p = Position(px,z), n = UnpackDirection(plane.y), q = p + n*(.001+.0006*z);
-        float3 relief = normalize(_Relief[px].rgb*2-1);
+        float3 relief = ReflectionNormal(n,_Relief[px].rgb*2-1,WallFootprint(n,_Specular[px].a));
         float a = max(.002,rough*rough);
         uint seed = (px.x*1973u + px.y*9277u + _RayFrame*26699u) | 1;
         float3 h = Facet(-ray,relief,a,Sequence(cell,_RayFrame,4)), d = reflect(ray,h);
@@ -706,13 +707,14 @@ static const float Dull = .65;
 {
     if (any(px >= (int2)_RaySize)) return;
     uint2 plane = _RayPlanes[px];
-    float z = asfloat(plane.x), rough = 1-_Specular[px].a;
+    float z = asfloat(plane.x), rough = RayRoughness(_Specular[px].a);
     float4 result = 0;
     if (z < Outside && rough < Dull && HasEmitter(Position(px,z)))
     {
         static const int2 Around[9] = { int2(0,0), int2(-1,0), int2(1,0), int2(0,-1), int2(0,1), int2(-1,-1), int2(1,1), int2(1,-1), int2(-1,1) };
         float3 p = Position(px,z), n = UnpackDirection(plane.y), v = -normalize(PixelRay(px));
-        float3 relief = normalize(_Relief[px].rgb*2-1);
+        float wall = WallFootprint(n,_Specular[px].a);
+        float3 relief = ReflectionNormal(n,_Relief[px].rgb*2-1,wall);
         float a = max(.002,rough*rough), a2 = a*a, nv = max(1e-3,dot(relief,v)), sv = Smith(nv,a2);
         int2 cell = px >> 1, last = ((int2)_RaySize-1) >> 1;
         float4 sum = 0;
@@ -766,7 +768,10 @@ static const float Dull = .65;
         // A rare bright ray may lift the mean only step by step.
         float3 now = weight > 0 ? sum.rgb/weight : past.rgb;
         float usual = max(Luminance(past.rgb), (total-peak)/max(1,count-1)) + .002;
-        now *= min(1, usual*max(4,.25*past.w)/max(1e-6,Luminance(now)));
+        // A single bright hit on rough stone must not gain more influence
+        // just because the camera has been still for a long time.
+        float limit = lerp(max(4,.25*past.w),4,wall);
+        now *= min(1, usual*limit/max(1e-6,Luminance(now)));
         // Rays that do not fit this relief count less. A blurred reflection changes
         // less with the point of view.
         float trust = saturate(weight), age = min(past.w+trust, _Memory < 32 ? 12 : lerp(256,16+160*rough,saturate(4*length(shift))));

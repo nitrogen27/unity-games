@@ -5,6 +5,21 @@
 // y: octahedral normal of the geometry without relief.
 float3 _RayEye, _RayCorner, _RayAcross, _RayUpward;
 uint _RayFrame;
+// Reflection gain, diffuse gain, source size and perceptual roughness scale.
+float4 _TwoRoomsRaySettings;
+float RayRoughness(float smoothness) { return saturate((1-smoothness)*_TwoRoomsRaySettings.w); }
+
+// Use the original finish for the footprint of a stone wall, even when the
+// preset polishes it. Keep the floor, glossy fittings and direct relief intact.
+float WallFootprint(float3 plane, float smoothness)
+{
+    return (1-smoothstep(.04,.2,abs(plane.y))) * smoothstep(.35,.55,1-smoothness);
+}
+
+float3 ReflectionNormal(float3 plane, float3 relief, float wall)
+{
+    return normalize(lerp(relief,plane,.35*wall));
+}
 // Beyond this distance there is only the sky behind the window.
 static const float Outside = 40;
 
