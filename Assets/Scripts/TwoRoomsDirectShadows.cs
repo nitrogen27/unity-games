@@ -8,6 +8,7 @@ using UnityEngine.Rendering.Universal;
 namespace HelloWorldRoom
 {
     // One depth/normal prepass, one Metal command buffer, one visibility bit per light.
+    // Rays are traced for a quarter of the pixels and a compute pass fills in the rest.
     // The mask is scoped to the game camera. No rays or pixels cross the CPU boundary.
     internal sealed class TwoRoomsDirectShadows : ScriptableRenderPass, IDisposable
     {
@@ -21,8 +22,15 @@ namespace HelloWorldRoom
         [DllImport(Lib)] static extern int TRHazeStatus(IntPtr state);
         [DllImport(Lib)] static extern int TRDirectStatus(IntPtr state);
         [DllImport(Lib)] static extern void TRDirectDestroy(IntPtr state);
+        [DllImport(Lib)] static extern int TRDirectSoftShadows();
 
-        static readonly int Mask = Shader.PropertyToID("_TRMetalMask");
+        static readonly int Traced = Shader.PropertyToID("_TRTraced");
+        static readonly int Vis0 = Shader.PropertyToID("_TRVis0");
+        static readonly int Vis1 = Shader.PropertyToID("_TRVis1");
+        static readonly int Vis2 = Shader.PropertyToID("_TRVis2");
+        static readonly int VisCount = Shader.PropertyToID("_TRVisCount");
+        static readonly int View = Shader.PropertyToID("_TRView");
+        static readonly int Sample = Shader.PropertyToID("_TRSample");
         static readonly int Params = Shader.PropertyToID("_TRMetalParams");
         static readonly int HazeMask = Shader.PropertyToID("_TRHazeMask");
         static readonly int HazeSteps = Shader.PropertyToID("_TRHazeSteps");
@@ -32,13 +40,16 @@ namespace HelloWorldRoom
         static readonly int Surface = Shader.PropertyToID("_TRSurface");
         static readonly int Depth = Shader.PropertyToID("_CameraDepthTexture");
         static readonly int Normals = Shader.PropertyToID("_CameraNormalsTexture");
+        // _TRVis0 holds the sun and 17 lamps, _TRVis1 the next 24, _TRVis2 another 23.
+        const int FirstLamps = 17, SecondLamps = 41;
         readonly Instance[] instances;
-        readonly Vector4[] lights = new Vector4[2 + 64 * 3];
+        readonly Vector4[] lights = new Vector4[3 + 64 * 3];    // eye, sun, 64 lamps, softness
         readonly ComputeShader prepare;
+        readonly bool softSupported = SoftSupported;
         readonly IntPtr callback;
-        readonly int surfaceKernel, hazeKernel;
-        IntPtr state, texture, hazeTexture;
-        RenderTexture mask, hazeMask;
+        readonly int surfaceKernel, resolveKernel, hazeKernel;
+        IntPtr state, texture, hazeTexture, vis0Texture, vis1Texture, vis2Texture;
+        RenderTexture mask, vis0, vis1, vis2, hazeMask;
         Camera activeCamera;
         float hazeDistance;
         int steps;
@@ -49,12 +60,27 @@ namespace HelloWorldRoom
         public bool Enabled;
         public bool Verified { get; private set; }
 
+        // Soft edges: lamp radius in metres (the plug-in caps it at the light's shadow
+        // near plane) and tangent of the sun's angular radius. Zero keeps them sharp.
+        public float LampRadius, SunTangent;
+
+        // A plug-in rebuilt while the editor runs is only loaded after a restart.
+        public static bool SoftSupported
+        {
+            get
+            {
+                try { return TRDirectSoftShadows() > 0; }
+                catch (Exception e) when (e is DllNotFoundException || e is EntryPointNotFoundException) { return false; }
+            }
+        }
+
         public static TwoRoomsDirectShadows Create(Vector4[] vertices, int[] counts)
         {
             if (SystemInfo.graphicsDeviceType != GraphicsDeviceType.Metal ||
                 SystemInfo.operatingSystemFamily != OperatingSystemFamily.MacOSX) return null;
             var shader = Resources.Load<ComputeShader>("TwoRoomsDirect");
-            if (!shader || !shader.HasKernel("Prepare") || !shader.IsSupported(shader.FindKernel("Prepare"))) return null;
+            if (!shader || !shader.HasKernel("Prepare") || !shader.IsSupported(shader.FindKernel("Prepare")) ||
+                !shader.HasKernel("Resolve") || !shader.IsSupported(shader.FindKernel("Resolve"))) return null;
             try
             {
                 IntPtr render = TRDirectEvent();
@@ -79,6 +105,7 @@ namespace HelloWorldRoom
             callback = render;
             prepare = shader;
             surfaceKernel = shader.FindKernel("Prepare");
+            resolveKernel = shader.FindKernel("Resolve");
             hazeKernel = TRHazeStatus(handle) >= 0 && shader.HasKernel("PrepareHaze") ? shader.FindKernel("PrepareHaze") : -1;
             if (hazeKernel >= 0 && !shader.IsSupported(hazeKernel)) hazeKernel = -1;
             instances = new Instance[count];
@@ -104,7 +131,7 @@ namespace HelloWorldRoom
             if (!Verified && completed > 0)
             {
                 Verified = true;
-                Debug.Log($"Metal direct shadows: GPU completed, {mask.width}x{mask.height}, sun={lights[1].w}, local={lights[0].w}, instances={instances.Length}");
+                Debug.Log($"Metal direct shadows: GPU completed, rays {mask.width}x{mask.height} for {vis0.width}x{vis0.height}, sun={lights[1].w}, local={lights[0].w}, instances={instances.Length}");
             }
             if (!hazeVerified && steps > 0 && TRHazeStatus(state) > 0)
             {
@@ -158,7 +185,7 @@ namespace HelloWorldRoom
             ReleaseMask(ref target, ref pointer, property);
             target = new RenderTexture(width, height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
             {
-                name = property == Mask ? "TwoRooms Metal shadow mask" : "TwoRooms Metal haze mask",
+                name = property == Traced ? "TwoRooms Metal rays" : property == HazeMask ? "TwoRooms Metal haze mask" : "TwoRooms Metal visibility",
                 enableRandomWrite = true, filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp
             };
             if (target.Create()) pointer = target.GetNativeTexturePtr();
@@ -171,7 +198,10 @@ namespace HelloWorldRoom
             RenderPipelineManager.endCameraRendering -= End;
             Shader.SetGlobalVector(Params, Vector4.zero);
             Shader.SetGlobalFloat(HazeSteps, 0);
-            ReleaseMask(ref mask, ref texture, Mask);
+            ReleaseMask(ref mask, ref texture, Traced);
+            ReleaseMask(ref vis0, ref vis0Texture, Vis0);
+            ReleaseMask(ref vis1, ref vis1Texture, Vis1);
+            ReleaseMask(ref vis2, ref vis2Texture, Vis2);
             ReleaseMask(ref hazeMask, ref hazeTexture, HazeMask);
             if (state != IntPtr.Zero) TRDirectDestroy(state);
             state = IntPtr.Zero;
@@ -203,6 +233,8 @@ namespace HelloWorldRoom
                 lights[index + 2].x = spot || l.lightType == LightType.Point ? l.range * l.range : -1;
             }
             lights[0] = new Vector4(eye.x, eye.y, eye.z, count);
+            // Keep the disc pattern spatial. Changing its phase makes stationary penumbrae pulse.
+            lights[2 + 64 * 3] = new Vector4(LampRadius, SunTangent, 0, 0);
         }
 
         sealed class Data
@@ -218,7 +250,13 @@ namespace HelloWorldRoom
             var desc = camera.cameraTargetDescriptor;
             if (!resources.cameraDepthTexture.IsValid() || !resources.cameraNormalsTexture.IsValid() ||
                 desc.dimension != TextureDimension.Tex2D) { Fail("missing depth/normal prepass"); return; }
-            if (!EnsureMask(ref mask, ref texture, Mask, desc.width, desc.height))
+            Gather(frame.Get<UniversalLightData>(), camera.camera.transform.position);
+            bool second = lights[0].w > FirstLamps, third = lights[0].w > SecondLamps;
+            // Too few lamps for a texture: the kernel still needs something bound.
+            if (!EnsureMask(ref mask, ref texture, Traced, (desc.width + 1) / 2, (desc.height + 1) / 2) ||
+                !EnsureMask(ref vis0, ref vis0Texture, Vis0, desc.width, desc.height) ||
+                !EnsureMask(ref vis1, ref vis1Texture, Vis1, second ? desc.width : 1, second ? desc.height : 1) ||
+                !EnsureMask(ref vis2, ref vis2Texture, Vis2, third ? desc.width : 1, third ? desc.height : 1))
             {
                 Fail("texture allocation failed");
                 return;
@@ -233,7 +271,6 @@ namespace HelloWorldRoom
                 if (count <= 64 && EnsureMask(ref hazeMask, ref hazeTexture, HazeMask, w, h))
                     steps = count;
             }
-            Gather(frame.Get<UniversalLightData>(), camera.camera.transform.position);
             using var builder = graph.AddUnsafePass<Data>("TwoRooms Metal direct shadows", out var data);
             data.depth = resources.cameraDepthTexture;
             data.normals = resources.cameraNormalsTexture;
@@ -256,21 +293,43 @@ namespace HelloWorldRoom
             cmd.DispatchCompute(prepare, kernel, (w+7)/8, (h+7)/8, 1);
         }
 
+        // Full-resolution visibility from the traced quarter.
+        void Resolve(CommandBuffer cmd, Data data)
+        {
+            cmd.SetComputeTextureParam(prepare, resolveKernel, Depth, data.depth);
+            cmd.SetComputeTextureParam(prepare, resolveKernel, Normals, data.normals);
+            cmd.SetComputeTextureParam(prepare, resolveKernel, Traced, mask);
+            cmd.SetComputeTextureParam(prepare, resolveKernel, Vis0, vis0);
+            cmd.SetComputeTextureParam(prepare, resolveKernel, Vis1, vis1);
+            cmd.SetComputeTextureParam(prepare, resolveKernel, Vis2, vis2);
+            cmd.SetComputeFloatParam(prepare, VisCount, vis2.width > 1 ? 3 : vis1.width > 1 ? 2 : 1);
+            cmd.DispatchCompute(prepare, resolveKernel, (vis0.width+7)/8, (vis0.height+7)/8, 1);
+        }
+
         void Dispatch(CommandBuffer cmd, Data data)
         {
+            // The plug-in jitters its rays only when there is something to soften. The softer,
+            // the wider the window Resolve averages; 0.2 m and 0.0135 are full softness.
+            float softness = softSupported ? Mathf.Max(LampRadius / .2f, SunTangent / .0135f) : 0;
+            int reach = softness <= 0 ? 0 : softness <= .5f ? 1 : 2;
+            cmd.SetComputeVectorParam(prepare, View, new Vector4(vis0.width, vis0.height, 1f / vis0.width, 1f / vis0.height));
+            cmd.SetComputeVectorParam(prepare, Sample, new Vector4(0, 0, reach, 0));
             PrepareMask(cmd, data, surfaceKernel, mask);
             if (steps > 0)
             {
                 cmd.SetComputeVectorParam(prepare, HazeSettings, new Vector4(hazeDistance, halfHaze ? 1 : 0,
-                    (float)mask.width / hazeMask.width, (float)mask.height / hazeMask.height));
+                    (float)vis0.width / hazeMask.width, (float)vis0.height / hazeMask.height));
                 PrepareMask(cmd, data, hazeKernel, hazeMask);
             }
             IntPtr job = TRDirectFrameV2(state, texture, lights, instances, steps > 0 ? hazeTexture : IntPtr.Zero, steps);
             if (job == IntPtr.Zero) { Fail("could not queue rays"); return; }
             cmd.IssuePluginEventAndDataWithFlags(callback, 0,
                 CustomMarkerCallbackFlags.CustomMarkerCallbackForceInvalidateStateTracking, job);
-            cmd.SetGlobalTexture(Mask, mask);
-            cmd.SetGlobalVector(Params, new Vector4(mask.width, mask.height, lights[0].w, lights[1].w));
+            Resolve(cmd, data);
+            cmd.SetGlobalTexture(Vis0, vis0);
+            if (vis1.width > 1) cmd.SetGlobalTexture(Vis1, vis1);
+            if (vis2.width > 1) cmd.SetGlobalTexture(Vis2, vis2);
+            cmd.SetGlobalVector(Params, new Vector4(vis0.width, vis0.height, lights[0].w, lights[1].w));
             if (steps > 0) cmd.SetGlobalTexture(HazeMask, hazeMask);
             cmd.SetGlobalFloat(HazeSteps, steps);
         }

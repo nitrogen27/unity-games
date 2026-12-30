@@ -23,7 +23,6 @@ namespace HelloWorldRoom
         static GraphicsBuffer nodeBuffer, triBuffer;
 
         readonly List<Part> parts = new();
-        readonly List<GameObject> strips = new();
         readonly Dictionary<Light, LightShadows> original = new();
         readonly Matrix4x4[] toLocal = new Matrix4x4[MaxInstances];
         readonly Vector4[] roots = new Vector4[MaxInstances];
@@ -32,6 +31,17 @@ namespace HelloWorldRoom
         internal TwoRoomsDirectShadows Direct => direct;
         bool rays = true, ready, preferMetal = true;
         internal static TwoRoomsRayMode Current { get; private set; }
+        // Haze shadows traced like the surfaces. Off: the haze reads the shadow maps,
+        // which is smooth and much cheaper than ten rays along every view ray.
+        internal static bool RayHaze;
+        internal bool Rays => rays;
+        internal bool Hardware => rays && preferMetal;
+        // For the graphics menu: hardware rays, or the shadow maps.
+        internal void SetHardware(bool on)
+        {
+            preferMetal = true;
+            if (ready) Set(on);
+        }
         internal string ShadowMode => !rays ? "Maps" :
             direct != null && direct.Enabled && direct.Verified ? "Metal RT" : "Software RT";
         Light[] lights = Array.Empty<Light>();
@@ -64,7 +74,9 @@ namespace HelloWorldRoom
             Shader.SetGlobalFloat("_TRRayShadows", 0);
             Shader.SetGlobalFloat("_TRInstanceCount", 0);
             Shader.SetGlobalVector("_TRMetalParams", Vector4.zero);
-            Shader.SetGlobalTexture("_TRMetalMask", Texture2D.blackTexture);
+            Shader.SetGlobalTexture("_TRVis0", Texture2D.blackTexture);
+            Shader.SetGlobalTexture("_TRVis1", Texture2D.blackTexture);
+            Shader.SetGlobalTexture("_TRVis2", Texture2D.blackTexture);
             Shader.SetGlobalFloat("_TRHazeSteps", 0);
             Shader.SetGlobalTexture("_TRHazeMask", Texture2D.blackTexture);
         }
@@ -124,7 +136,7 @@ namespace HelloWorldRoom
             Debug.Log($"Ray mode ready: triangles={tris.Count} nodes={nodes.Count} parts={parts.Count} build={watch.Elapsed.TotalMilliseconds:F0}ms");
         }
 
-        // Test strips over the straight openings above and below a leaf. They move with it.
+        // Seals over the straight openings above and below a leaf, for rays and maps. They move with it.
         void AddStrips(WolfDoor door)
         {
             var material = door.GetComponent<MeshRenderer>().sharedMaterial;
@@ -137,7 +149,6 @@ namespace HelloWorldRoom
                 strip.transform.localPosition = new Vector3(0, y, 0);
                 strip.transform.localScale = new Vector3(3.6f, height, .14f);
                 strip.GetComponent<MeshRenderer>().sharedMaterial = material;
-                strips.Add(strip);
             }
             Strip("Top seal", 3.785f, .17f);
             Strip("Bottom seal", .027f, .034f);
@@ -147,14 +158,22 @@ namespace HelloWorldRoom
         {
             rays = on;
             if (direct != null) direct.Enabled = rays && preferMetal;
-            foreach (var strip in strips)
-                if (strip) strip.SetActive(on);
             Shader.SetGlobalFloat("_TRRayShadows", on ? 1 : 0);
             Shader.SetGlobalFloat("_TRRaySamples", 1);
-            Shader.SetGlobalFloat("_TRSunSteps", 10);
+            Shader.SetGlobalFloat("_TRSunSteps", RayHaze ? 10 : 0);
             if (!on)
                 foreach (var pair in original)
                     if (pair.Key) pair.Key.shadows = pair.Value;
+        }
+
+        // Switching at run time: hand the maps back first, LateUpdate strips them again if asked.
+        internal void SetRayHaze(bool on)
+        {
+            RayHaze = on;
+            if (!ready) return;
+            foreach (var pair in original)
+                if (pair.Key) pair.Key.shadows = pair.Value;
+            Set(rays);
         }
 
         void Update()
@@ -179,8 +198,9 @@ namespace HelloWorldRoom
             foreach (var light in lights)
             {
                 if (!light) continue;
-                // Lights can appear later (flashlight, bounce helpers): none of them renders a map.
-                if (light.shadows != LightShadows.None) { original[light] = light.shadows; light.shadows = LightShadows.None; }
+                // Lights can appear later (flashlight, bounce helpers). Surfaces never read their
+                // maps here; they are rendered only while the haze needs them.
+                if (RayHaze && light.shadows != LightShadows.None) { original[light] = light.shadows; light.shadows = LightShadows.None; }
                 if (light.type != LightType.Directional && count < 64)
                 {
                     var p = light.transform.position;

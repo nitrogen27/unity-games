@@ -38,7 +38,7 @@ Shader "WolfMini/Two Rooms Atmosphere"
                 float _SunScatter, _LocalScatter, _MaxDistance;
             CBUFFER_END
 
-            float4 _ScatteringParams; // pixel scale xy, sun samples z
+            float4 _ScatteringParams; // pixel scale xy, sun samples z, haze strength w
 
             float4 Vert(uint id : SV_VertexID) : SV_POSITION
             {
@@ -59,12 +59,14 @@ Shader "WolfMini/Two Rooms Atmosphere"
                 float3 value = 0;
 
                 int steps = (int)_ScatteringParams.z;
-                if (_TRRayShadows > 0.5 && _TRSunSteps > 0) steps = (int)_TRSunSteps;
+                // _TRSunSteps 0: surfaces may be ray traced while the haze reads the shadow maps.
+                bool tracedHaze = _TRRayShadows > 0.5 && _TRSunSteps > 0;
+                if (tracedHaze) steps = (int)_TRSunSteps;
                 bool useHazeMask = false;
                 float litSteps = 0;
                 #if defined(SHADER_API_METAL)
                     float4 haze = 0;
-                    if (_TRRayShadows > 0.5 && _TRHazeSteps == steps)
+                    if (tracedHaze && _TRHazeSteps == steps)
                     {
                         haze = LOAD_TEXTURE2D(_TRHazeMask, (uint2)positionCS.xy);
                         // w stores 64 * (lit steps + 1) + segment length in metres.
@@ -76,7 +78,7 @@ Shader "WolfMini/Two Rooms Atmosphere"
                 #endif
 
                 // Integrate only the visible stretch of each ray.
-                bool sunHaze = _TRRayShadows > 0.5;
+                bool sunHaze = tracedHaze;
                 #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)
                     sunHaze = true;
                 #endif
@@ -93,12 +95,12 @@ Shader "WolfMini/Two Rooms Atmosphere"
                         [loop] for (int j = 0; j < steps; ++j)
                         {
                             float3 p = eye + ray * ((j + jitter) * dt);
-                            if (_TRRayShadows > 0.5) { if (any(sun.color > 0)) illuminated += TRTrace(p, sun.direction, 1000); }
+                            if (tracedHaze) { if (any(sun.color > 0)) illuminated += TRTrace(p, sun.direction, 1000); }
                             else illuminated += SampleMainLightRealtimeShadow(TransformWorldToShadowCoord(p, false), false);
                         }
                     }
                     float phase = .21 + .79 * pow(saturate(dot(ray,sun.direction)), 4.0);
-                    value += sun.color * (illuminated * dt * phase * _SunScatter);
+                    value += sun.color * (illuminated * dt * phase * _SunScatter * _ScatteringParams.w);
                 }
 
                 // Approximate single scattering near a punctual source by integrating
@@ -117,7 +119,12 @@ Shader "WolfMini/Two Rooms Atmosphere"
                         #if defined(SHADER_API_METAL)
                             fromMask = useHazeMask && lightIndex < (uint)_TRMetalParams.z;
                         #endif
-                        Light lamp = GetAdditionalLight(lightIndex, samplePos, half4(1,1,1,1), !fromMask);
+                        // With rays on, GetAdditionalLight traces; the haze without rays reads the map.
+                        bool fromMap = _TRRayShadows > 0.5 && !tracedHaze;
+                        Light lamp = GetAdditionalLight(lightIndex, samplePos, half4(1,1,1,1), !fromMask && !fromMap);
+                        if (fromMap)
+                            lamp.shadowAttenuation = AdditionalLightShadow(lightIndex, samplePos, lamp.direction,
+                                half4(1,1,1,1), _AdditionalLightsOcclusionProbes[lightIndex], true);
                         #if defined(SHADER_API_METAL)
                             if (fromMask)
                             {
@@ -129,7 +136,7 @@ Shader "WolfMini/Two Rooms Atmosphere"
                         float rangeWeight = saturate(lamp.distanceAttenuation * dot(delta, delta));
                         // Limit the dense local haze to the immediate vicinity of the light.
                         float integral = (atan((end - t) / h) + atan(t / h)) / (h * (1 + 1.85 * h * h));
-                        value += lamp.color * (lamp.shadowAttenuation * rangeWeight * integral * _LocalScatter);
+                        value += lamp.color * (lamp.shadowAttenuation * rangeWeight * integral * _LocalScatter * _ScatteringParams.w);
                     LIGHT_LOOP_END
                 #endif
                 // Scattering uses the original light power before URP 17.7 normalization.

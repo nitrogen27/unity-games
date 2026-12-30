@@ -1,29 +1,232 @@
 #pragma kernel Prepare
 #pragma kernel PrepareHaze
+#pragma kernel Resolve
 #pragma only_renderers metal
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareNormalsTexture.hlsl"
 
 RWTexture2D<float4> _TRSurface;
-float4 _TRSize;
+float4 _TRSize;     // target width, height, 1/width, 1/height
+float4 _TRView;     // full resolution: width, height, 1/width, 1/height
+float4 _TRSample;   // xy: fixed sample offset; z: 1 soft, 2 very soft
+
+// Rays are traced for one pixel of each 2x2 block, always at the same offset.
+uint2 TRTracedPixel(uint2 block)
+{
+    return min(block * 2 + (uint2)_TRSample.xy, (uint2)_TRView.xy - 1);
+}
+
+bool TRSurfaceAt(uint2 pixel, out float3 world, out float3 normal)
+{
+    float depth = LoadSceneDepth(pixel);
+    normal = LoadSceneNormals(pixel);
+    bool found = depth > 0 && dot(normal, normal) >= .25;
+    world = found ? ComputeWorldSpacePosition((pixel + .5) * _TRView.zw, depth, UNITY_MATRIX_I_VP) : 0;
+    return found;
+}
+
+uint TRPackNormal(float3 normal)
+{
+    uint3 n = (uint3)round(saturate(normal * .5 + .5) * 255);
+    return n.x | (n.y << 8) | (n.z << 16);
+}
 
 [numthreads(8,8,1)]
-void Prepare(uint2 pixel : SV_DispatchThreadID)
+void Prepare(uint2 block : SV_DispatchThreadID)
 {
-    if (any(pixel >= (uint2)_TRSize.xy)) return;
-    float depth = LoadSceneDepth(pixel);
-    float3 normal = LoadSceneNormals(pixel);
-    if (depth <= 0 || dot(normal, normal) < .25)
+    if (any(block >= (uint2)_TRSize.xy)) return;
+    float3 world, normal;
+    if (!TRSurfaceAt(TRTracedPixel(block), world, normal))
     {
-        _TRSurface[pixel] = 0;
+        _TRSurface[block] = 0;
         return;
     }
-    float2 uv = (pixel + .5) * _TRSize.zw;
-    float3 world = ComputeWorldSpacePosition(uv, depth, UNITY_MATRIX_I_VP);
-    uint3 n = (uint3)round(saturate(normal * .5 + .5) * 255);
     // Negative w is never interpreted as a completed visibility mask.
-    _TRSurface[pixel] = float4(world, -float(n.x | (n.y << 8) | (n.z << 16)));
+    _TRSurface[block] = float4(world, -float(TRPackNormal(normal)));
+}
+
+// Resolve fills in the full resolution from the traced samples, taking only those
+// of the same surface. Soft shadows aim at spatially distributed points of the lamps, so there it
+// averages a window that grows with the softness; TAA smooths the rest.
+Texture2D<float4> _TRTraced;                    // xyz: one bit per light, w: distance once traced
+RWTexture2D<float4> _TRVis0, _TRVis1, _TRVis2;  // 4 bits per light, see TRRays.hlsl
+float _TRVisCount;                              // textures in use: 2 past 17 lamps, 3 past 41
+
+// The blocks around one thread group: its own 4x4 and three more on every side.
+#define TR_WINDOW 10
+groupshared uint4 _TRWindow[TR_WINDOW * TR_WINDOW];     // the sample's bits and 1, or zeros
+groupshared float3 _TRWindowPosition[TR_WINDOW * TR_WINDOW];
+
+// Counts are binary numbers spread over six words, so all lights add at once.
+void TRAdd(inout uint3 sum[6], uint3 bits, uint weight)     // weight 1 or 2
+{
+    [unroll] for (uint k = 0; k < 6; ++k)
+    {
+        if (k < weight >> 1) continue;
+        uint3 carry = sum[k] & bits;
+        sum[k] ^= bits;
+        bits = carry;
+    }
+}
+
+// The step along one screen axis on the pixel's own surface: of the two neighbours,
+// the one with the closer depth. The other may be past an edge.
+float3 TRAlong(int2 pixel, int2 side, float depth, float3 world)
+{
+    int2 limit = (int2)_TRView.xy - 1;
+    int2 a = clamp(pixel - side, 0, limit), b = clamp(pixel + side, 0, limit);
+    float da = LoadSceneDepth(a), db = LoadSceneDepth(b);
+    bool forward = all(a == pixel) || (any(b != pixel) && abs(db - depth) < abs(da - depth));
+    float3 other = ComputeWorldSpacePosition(((forward ? b : a) + .5) * _TRView.zw, forward ? db : da, UNITY_MATRIX_I_VP);
+    return forward ? other - world : world - other;
+}
+
+// The flat normal from the depth. A normal map tilts the other one so far that the
+// samples beside the pixel would seem to lie off its plane.
+float3 TRFlatNormal(uint2 pixel, float3 world)
+{
+    float depth = LoadSceneDepth(pixel);
+    float3 n = normalize(cross(TRAlong(pixel, int2(1, 0), depth, world), TRAlong(pixel, int2(0, 1), depth, world)));
+    return dot(n, world - GetCameraPositionWS()) > 0 ? -n : n;
+}
+
+bool TRSameSurface(uint index, float3 p, float3 flatNormal, float tolerance)
+{
+    return _TRWindow[index].w != 0 && abs(dot(_TRWindowPosition[index] - p, flatNormal)) < tolerance;
+}
+
+// Six bits of the 22-bit words, starting at the given light.
+uint TRSix(uint3 words, uint first)
+{
+    uint word = first / 22, bit = first % 22;
+    uint bits = words[word] >> bit;
+    if (bit > 16 && word < 2) bits |= words[word + 1] << (22 - bit);
+    return bits & 63;
+}
+
+// Six lights, four bits each: the share of the samples that see the light. Round to nearest.
+float TRPack(uint channel, uint3 every, uint3 mixed, uint3 sum[6], uint total, uint bias)
+{
+    uint first = channel * 6;
+    uint lit = TRSix(every, first), rest = TRSix(mixed, first), code = 0;
+    [unroll] for (uint i = 0; i < 6; ++i)
+    {
+        uint value = ((lit >> i) & 1) * 15;
+        if ((rest >> i) & 1)
+        {
+            uint slot = first + i, word = slot / 22, bit = slot % 22;
+            uint count = 0;
+            [unroll] for (uint k = 0; k < 6; ++k) count |= ((sum[k][word] >> bit) & 1) << k;
+            value = (count * 15 + bias) / total;
+        }
+        code |= value << (i * 4);
+    }
+    return code;
+}
+
+void TRStore(uint2 pixel, float4 first, float4 second, float4 third)
+{
+    _TRVis0[pixel] = first;
+    if (_TRVisCount > 1) _TRVis1[pixel] = second;
+    if (_TRVisCount > 2) _TRVis2[pixel] = third;
+}
+
+[numthreads(8,8,1)]
+void Resolve(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index : SV_GroupIndex)
+{
+    int2 corner = (int2)group.xy * 4 - 3;
+    [loop] for (uint e = index; e < TR_WINDOW * TR_WINDOW; e += 64)
+    {
+        int2 block = corner + int2(e % TR_WINDOW, e / TR_WINDOW);
+        uint4 entry = 0;
+        float3 position = 0;
+        if (all(block >= 0) && all(block < (((int2)_TRView.xy + 1) >> 1)))
+        {
+            float4 traced = _TRTraced.Load(int3(block, 0));
+            float3 normal;
+            if (traced.w > 0 && TRSurfaceAt(TRTracedPixel(block), position, normal))
+                entry = uint4((uint3)traced.xyz, 1);
+        }
+        _TRWindow[e] = entry;
+        _TRWindowPosition[e] = position;
+    }
+    GroupMemoryBarrierWithGroupSync();
+
+    uint2 pixel = group.xy * 8 + local.xy;
+    if (any(pixel >= (uint2)_TRView.xy)) return;
+    float3 p, n;
+    if (!TRSurfaceAt(pixel, p, n))
+    {
+        TRStore(pixel, 0, 0, 0);
+        return;
+    }
+    float3 flatNormal = TRFlatNormal(pixel, p);
+    float range = length(p - GetCameraPositionWS());
+    float tolerance = max(.01, range * .003);
+
+    // Where this pixel lies among the samples: whole numbers fall on a traced pixel.
+    float2 at = ((float2)pixel - _TRSample.xy) * .5 - corner;
+    // Sharp takes the nearest one, two or four samples; soft 4x4, very soft 6x6.
+    int reach = (int)_TRSample.z;
+    int2 low = (int2)floor(at) - reach;
+    int2 span = frac(at) > .25 ? int2(2, 2) : int2(1, 1);
+    if (reach > 0) span = 2 + 2 * reach;
+
+    uint3 sum[6] = (uint3[6])0;
+    uint3 some = 0, every = 0x3fffff;
+    uint total = 0;
+    [loop] for (int y = 0; y < span.y; ++y)
+    [loop] for (int x = 0; x < span.x; ++x)
+    {
+        uint i = (low.y + y) * TR_WINDOW + low.x + x;
+        if (!TRSameSurface(i, p, flatNormal, tolerance)) continue;
+        uint3 bits = _TRWindow[i].xyz;
+        // The middle of a soft window counts twice.
+        uint weight = reach > 0 && x > 0 && y > 0 && x < span.x - 1 && y < span.y - 1 ? 2 : 1;
+        TRAdd(sum, bits, weight);
+        total += weight;
+        some |= bits;
+        every &= bits;
+    }
+
+    if (total == 0)
+    {
+        // A sliver or an edge with no sample of its own surface: take the closest one.
+        int2 around = (int2)floor(at) - 1;
+        float best = 1e9;
+        uint3 bits = 0;
+        [loop] for (int y = 0; y < 4; ++y)
+        [loop] for (int x = 0; x < 4; ++x)
+        {
+            uint i = (around.y + y) * TR_WINDOW + around.x + x;
+            if (_TRWindow[i].w == 0) continue;
+            float3 d = _TRWindowPosition[i] - p;
+            float gap = abs(dot(d, flatNormal)) + length(d) * .01;
+            if (gap < best) { best = gap; bits = _TRWindow[i].xyz; }
+        }
+        // Nothing traced nearby: w = 0 sends the surface shader to its own rays.
+        if (best == 1e9)
+        {
+            TRStore(pixel, 0, 0, 0);
+            return;
+        }
+        some = every = bits;
+        total = 1;
+    }
+
+    uint bias = total / 2;
+    uint3 mixed = some & ~every;
+    float4 first = float4(TRPack(0, every, mixed, sum, total, bias), TRPack(1, every, mixed, sum, total, bias),
+                          TRPack(2, every, mixed, sum, total, bias), range);
+    float4 second = 0, third = 0;
+    if (_TRVisCount > 1)
+        second = float4(TRPack(3, every, mixed, sum, total, bias), TRPack(4, every, mixed, sum, total, bias),
+                        TRPack(5, every, mixed, sum, total, bias), TRPack(6, every, mixed, sum, total, bias));
+    if (_TRVisCount > 2)
+        third = float4(TRPack(7, every, mixed, sum, total, bias), TRPack(8, every, mixed, sum, total, bias),
+                       TRPack(9, every, mixed, sum, total, bias), TRPack(10, every, mixed, sum, total, bias));
+    TRStore(pixel, first, second, third);
 }
 
 #include "../Shaders/TwoRoomsHaze.hlsl"

@@ -23,8 +23,11 @@ namespace HelloWorldRoom
         public bool UsingHardware { get; private set; }
         public bool UsingMetal => bounce != null && bounce.Verified;
         public bool LocalBounceEnabled { get; set; } = true;
+        public float BounceScale { get; set; } = 1;
+        public bool BounceOnMetal => bounce != null && bounce.Metal;
+        public Light WindowLight => daylight;
         public int ReturnCount => bounce?.ActiveCount ?? 0;
-        public string ModeName => UsingHardware ? "HW RT" : !LocalBounceEnabled ? "RT OFF" :
+        public string ModeName => UsingHardware ? "HW RT" : !LocalBounceEnabled ? "OFF" :
             UsingMetal ? "Metal RT" : bounce != null && bounce.Metal ? "Metal ..." : "RT OFF";
 
         private void OnEnable()
@@ -57,6 +60,8 @@ namespace HelloWorldRoom
                 if (pipeline) rasterQuality = new TwoRoomsRasterQuality(camera, pipeline);
                 cameraData.requiresColorTexture = false;
                 cameraData.taaSettings.quality = TemporalAAQuality.Medium;
+                // Limit subpixel motion across thin occluders in the half-resolution shadow mask.
+                cameraData.taaSettings.jitterScale = Mathf.Min(cameraData.taaSettings.jitterScale, .25f);
 
                 if (profile) ConfigureRasterVolume(profile);
 
@@ -187,7 +192,8 @@ namespace HelloWorldRoom
         private void LateUpdate()
         {
             shadowCoverage?.Update();
-            bounce?.Update(LocalBounceEnabled ? pointBounceGain : 0, LocalBounceEnabled ? spotBounceGain : 0);
+            float gain = LocalBounceEnabled ? BounceScale : 0;
+            bounce?.Update(pointBounceGain * gain, spotBounceGain * gain);
         }
 
         private void OnDisable()

@@ -20,7 +20,12 @@ float _TRSunSteps;                              // haze: tests along the view ra
 static float3 _TRNormal = float3(0, 0, 0);      // surface normal; stays zero in the haze
 
 #if defined(SHADER_API_METAL)
-TEXTURE2D_FLOAT(_TRMetalMask);
+// Four bits per light: how much of it this pixel sees, filled in by the Resolve
+// kernel of TwoRoomsDirect.compute, six lights per channel. _TRVis0 has the sun,
+// lamps 1..17 and the surface distance in w; _TRVis1 and _TRVis2 have 24 more each.
+TEXTURE2D_FLOAT(_TRVis0);
+TEXTURE2D_FLOAT(_TRVis1);
+TEXTURE2D_FLOAT(_TRVis2);
 float4 _TRMetalParams; // width, height, additional light count, sun enabled
 #endif
 
@@ -33,11 +38,19 @@ float TRMetalVisibility(float3 positionWS, uint slot)
         (slot == 0 ? _TRMetalParams.w > 0 : slot <= (uint)_TRMetalParams.z))
     {
         float2 uv = ComputeNormalizedDeviceCoordinatesWithZ(positionWS, UNITY_MATRIX_VP).xy;
-        uint2 pixel = (uint2)(saturate(uv) * _TRMetalParams.xy);
-        float4 mask = LOAD_TEXTURE2D(_TRMetalMask, min(pixel, (uint2)_TRMetalParams.xy - 1u));
+        uint2 pixel = min((uint2)(saturate(uv) * _TRMetalParams.xy), (uint2)_TRMetalParams.xy - 1u);
+        float4 mask = LOAD_TEXTURE2D(_TRVis0, pixel);
         float distanceWS = length(positionWS - _WorldSpaceCameraPos);
         if (mask.w > 0 && abs(mask.w - distanceWS) < max(.002, distanceWS * .0005))
-            return ((uint)mask[slot / 22u] >> (slot % 22u)) & 1u;
+        {
+            if (slot >= 18u)
+            {
+                if (slot < 42u) mask = LOAD_TEXTURE2D(_TRVis1, pixel);
+                else mask = LOAD_TEXTURE2D(_TRVis2, pixel);
+                slot = (slot - 18u) % 24u;
+            }
+            return (((uint)mask[slot / 6u] >> (slot % 6u * 4u)) & 15u) / 15.0;
+        }
     }
 #endif
     return -1;

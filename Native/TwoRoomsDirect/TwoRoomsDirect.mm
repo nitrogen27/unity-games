@@ -21,7 +21,24 @@ using namespace metal;
 using namespace metal::raytracing;
 
 struct Lamp { float4 positionRadius, axisCos, rangeSquared; };
-struct Frame { float4 eyeCount, sun; Lamp lamps[64]; };
+// soft: lamp radius in metres, tangent of the sun's angular radius, frame number.
+struct Frame { float4 eyeCount, sun; Lamp lamps[64]; float4 soft; };
+
+// A point on a disc across the axis. The pattern changes every frame and TAA
+// averages it, so one ray per light is enough for a soft edge.
+inline float3 onDisc(float3 axis, uint2 xy, float frame, uint light, float radius) {
+    // Two independent screen patterns (interleaved gradient noise), each stepped through
+    // the R2 sequence in time, so that a few TAA frames cover the whole disc.
+    float2 pixel = float2(xy);
+    float u = fract(52.9829189f * fract(dot(pixel, float2(0.06711056f, 0.00583715f))));
+    float v = fract(52.9829189f * fract(dot(pixel + float2(47, 17), float2(0.00583715f, 0.06711056f))));
+    float step = frame + 7.f * float(light);
+    u = fract(u + 0.7548776662f * step);
+    v = fract(v + 0.5698402909f * step);
+    float3 t = normalize(cross(axis, abs(axis.y) < 0.9f ? float3(0, 1, 0) : float3(1, 0, 0)));
+    float3 b = cross(axis, t);
+    return (t * cos(6.2831853f * v) + b * sin(6.2831853f * v)) * (radius * sqrt(u));
+}
 
 inline bool visible(instance_acceleration_structure scene, float3 p, float3 dir, float distance) {
     intersector<triangle_data, instancing> query;
@@ -32,13 +49,19 @@ inline bool visible(instance_acceleration_structure scene, float3 p, float3 dir,
 }
 
 inline void testLamp(instance_acceleration_structure scene, constant Frame &f,
-                     uint i, float3 p, thread uint3 &bits) {
+                     uint i, float3 p, uint2 xy, float radius, thread uint3 &bits) {
     constant Lamp &l = f.lamps[i];
     float3 delta = l.positionRadius.xyz - p;
     float d2 = dot(delta, delta);
     if (d2 > l.rangeSquared.x) return;
     float d = sqrt(d2);
     if (dot(-delta, l.axisCos.xyz) < l.axisCos.w * d) return;
+    // Soft shadows aim anywhere on the lamp, never wider than what it ignores around itself.
+    radius = min(radius, l.positionRadius.w);
+    if (radius > 0 && d > l.positionRadius.w) {
+        delta += onDisc(delta / d, xy, f.soft.z, i + 1, radius);
+        d = length(delta);
+    }
     float limit = d - l.positionRadius.w;
     if (limit <= 0.002f || visible(scene, p, delta / d, limit)) {
         uint bit = i + 1;
@@ -58,11 +81,14 @@ kernel void directShadows(instance_acceleration_structure scene [[buffer(0)]],
     float3 n = normalize(float3(code & 255, (code >> 8) & 255, code >> 16) / 127.5f - 1.f);
     float3 p = surface.xyz + n * 0.003f;
     uint3 bits = 0;
-    if (f.sun.w > 0 && dot(n, f.sun.xyz) >= 0 && visible(scene, p, f.sun.xyz, 1000.f))
-        bits.x = 1;
+    if (f.sun.w > 0 && dot(n, f.sun.xyz) >= 0) {
+        float3 toSun = f.sun.xyz;
+        if (f.soft.y > 0) toSun = normalize(toSun + onDisc(toSun, xy, f.soft.z, 0, f.soft.y));
+        if (visible(scene, p, toSun, 1000.f)) bits.x = 1;
+    }
     for (uint i = 0; i < uint(f.eyeCount.w); ++i) {
         float3 delta = f.lamps[i].positionRadius.xyz - p;
-        if (dot(n, delta) >= 0) testLamp(scene, f, i, p, bits);
+        if (dot(n, delta) >= 0) testLamp(scene, f, i, p, xy, f.soft.x, bits);
     }
     mask.write(float4(float3(bits), distance(surface.xyz, f.eyeCount.xyz)), xy);
 }
@@ -95,7 +121,7 @@ kernel void hazeShadows(instance_acceleration_structure scene [[buffer(0)]],
         float3 offset = v - t * view;
         float h = sqrt(dot(offset, offset) + .025f);
         float3 p = eye + view * clamp(t - h * .33f, 0.f, end);
-        testLamp(scene, f, i, p, bits);
+        testLamp(scene, f, i, p, xy, 0.f, bits);    // the fog keeps one steady ray
     }
     // Preserve the segment length to reject mismatches with the final depth.
     mask.write(float4(float3(bits), float(lit + 1) * 64.f + end), xy);
@@ -103,7 +129,7 @@ kernel void hazeShadows(instance_acceleration_structure scene [[buffer(0)]],
 )msl";
 
 using V = simd_float4;
-struct Lighting { V eyeCount, sun, lamps[64 * 3]; };
+struct Lighting { V eyeCount, sun, lamps[64 * 3], soft; };
 struct Instance { simd_float4x4 matrix; V enabled; };
 struct State {
     id<MTLDevice> device;
@@ -268,6 +294,8 @@ extern "C" DirectHandle *TRDirectCreate(const V *vertices, int total, const int 
 }
 
 extern "C" UnityRenderingEventAndData TRDirectEvent() { return render; }
+// Tells the scripts this build from one still loaded from before soft shadows.
+extern "C" int TRDirectSoftShadows() { return 1; }
 extern "C" int TRDirectStatus(DirectHandle *h) { return (*h)->failed ? -1 : (*h)->completed.load(); }
 extern "C" void TRDirectDestroy(DirectHandle *h) { delete h; }
 extern "C" int TRHazeStatus(DirectHandle *h) {

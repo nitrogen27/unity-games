@@ -11,6 +11,8 @@ namespace HelloWorldRoom
         public Material material;
         public bool halfResolution;
         private ScatteringPass pass;
+        // Haze strength chosen in the graphics menu; the material asset is left alone.
+        internal static float Density = 1;
 
         public override void Create()
         {
@@ -21,9 +23,10 @@ namespace HelloWorldRoom
         public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData)
         {
             var camera = renderingData.cameraData;
-            if (!material || camera.renderType == CameraRenderType.Overlay ||
+            if (!material || Density <= 0 || camera.renderType == CameraRenderType.Overlay ||
                 camera.cameraType != CameraType.Game && camera.cameraType != CameraType.SceneView) return;
-            TwoRoomsRayMode.Current?.Direct?.RequestHaze(camera.camera, material.GetFloat("_MaxDistance"), halfResolution);
+            if (TwoRoomsRayMode.RayHaze)
+                TwoRoomsRayMode.Current?.Direct?.RequestHaze(camera.camera, material.GetFloat("_MaxDistance"), halfResolution);
             pass.material = material;
             pass.halfResolution = halfResolution;
             renderer.EnqueuePass(pass);
@@ -48,7 +51,7 @@ namespace HelloWorldRoom
 
                 var color = resources.activeColorTexture;
                 var target = color;
-                var settings = new Vector4(1, 1, 48, 0);
+                var settings = new Vector4(1, 1, 48, Density);
                 if (halfResolution)
                 {
                     var desc = frame.Get<UniversalCameraData>().cameraTargetDescriptor;
@@ -57,7 +60,7 @@ namespace HelloWorldRoom
                     desc.height = (height + 1) / 2;
                     desc.depthBufferBits = 0;
                     desc.msaaSamples = 1;
-                    settings = new Vector4((float)width / desc.width, (float)height / desc.height, 20, 0);
+                    settings = new Vector4((float)width / desc.width, (float)height / desc.height, 20, Density);
                     target = UniversalRenderer.CreateRenderGraphTexture(graph, desc,
                         "TwoRooms scattering", true, FilterMode.Bilinear);
                 }
