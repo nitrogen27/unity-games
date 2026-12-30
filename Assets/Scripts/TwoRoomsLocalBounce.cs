@@ -23,7 +23,7 @@ namespace HelloWorldRoom
         Vector4[] moments = Array.Empty<Vector4>();
         float scanAt;
         int patchCount, sourceCount;
-        bool rebuild = true;
+        bool rebuild = true, refreshMeshes;
         public bool Metal => maps.Metal;
         public bool Verified => maps.Verified;
         public int ActiveCount { get; private set; }
@@ -54,7 +54,11 @@ namespace HelloWorldRoom
             maps = new TwoRoomsBounceMaps(Capacity, allowMetal);
         }
 
-        public void Refresh() => scanAt = 0;
+        public void Refresh()
+        {
+            scanAt = 0;
+            refreshMeshes = true;
+        }
 
         void Scan()
         {
@@ -62,7 +66,8 @@ namespace HelloWorldRoom
             foreach (var light in Object.FindObjectsByType<Light>())
                 if (Array.IndexOf(returns, light) < 0 && light.gameObject.scene.isLoaded)
                     lights.Add(light);
-            if (geometry.Scan(camera)) { rebuild = true; patchCount = 0; }
+            if (geometry.Scan(camera, refreshMeshes)) { rebuild = true; patchCount = 0; }
+            refreshMeshes = false;
             scanAt = Time.unscaledTime + .5f;
         }
 
@@ -94,9 +99,8 @@ namespace HelloWorldRoom
             }
 
             if (Time.unscaledTime >= scanAt) Scan();
-            int previousFaces = geometry.FaceCount;
             rebuild = geometry.Update(rebuild);
-            if (previousFaces != geometry.FaceCount) patchCount = 0;
+            if (rebuild) patchCount = 0;
             candidates.Clear();
             foreach (var light in lights)
                 if (Priority(light) >= 0) candidates.Add(light);
@@ -123,7 +127,7 @@ namespace HelloWorldRoom
             sourceCount = next;
             if (maps.Count > 0)
             {
-                maps.Draw(geometry.Vertices, geometry.FaceCount, rebuild);
+                maps.Draw(geometry.Vertices, geometry.PairCount, rebuild);
                 rebuild = false;
             }
             if (!maps.Pending) Collect();
@@ -155,15 +159,16 @@ namespace HelloWorldRoom
             for (int i = source.start; i < source.end; i++)
             {
                 var hit = maps.hits[i];
-                if (hit.face < 0 || hit.face >= geometry.FaceCount) continue;
+                if (hit.face < 0 || hit.face >= geometry.PairCount) continue;
+                int face = geometry.FaceForPair(hit.face);
                 Vector4 sample = maps.samples[i].directionWeight;
                 Vector3 direction = sample;
-                if (Vector3.Dot(direction, geometry.Normals[hit.face]) >= 0) continue;
+                if (Vector3.Dot(direction, geometry.Normals[face]) >= 0) continue;
                 float ratio = hit.distance / source.range;
                 float fade = Mathf.Clamp01(1f - ratio * ratio * ratio * ratio);
                 float flux = sample.w * fade * fade;
                 Vector3 p = source.position + direction * hit.distance;
-                moments[hit.face] += new Vector4(p.x, p.y, p.z, 1) * flux;
+                moments[face] += new Vector4(p.x, p.y, p.z, 1) * flux;
             }
             // Never average across a corner or a doorway. Reserve one
             // patch for each light, then fill free slots with spot spill.
@@ -175,11 +180,33 @@ namespace HelloWorldRoom
                     if (moments[f].w > weight) { best = f; weight = moments[f].w; }
                 if (best < 0) break;
                 var patch = new Patch { source = source.source, face = best,
-                    center = (Vector3)moments[best] / weight, weight = weight / Mathf.PI };
+                    center = NearestHit(source, best, (Vector3)moments[best] / weight), weight = weight / Mathf.PI };
                 if (k == 0) source.main = patch;
                 else source.spill = patch;
                 moments[best] = Vector4.zero;
             }
+        }
+
+        // A flux centroid can lie in a stair opening or outside a concave mesh.
+        // Anchor the return on a real, front-facing sample of the same patch.
+        Vector3 NearestHit(in Source source, int face, Vector3 center)
+        {
+            float best = float.PositiveInfinity;
+            Vector3 position = center;
+            for (int i = source.start; i < source.end; i++)
+            {
+                var hit = maps.hits[i];
+                if (hit.face < 0 || geometry.FaceForPair(hit.face) != face) continue;
+                Vector4 sample = maps.samples[i].directionWeight;
+                Vector3 direction = sample;
+                if (sample.w <= 0 || Vector3.Dot(direction, geometry.Normals[face]) >= 0) continue;
+                Vector3 p = source.position + direction * hit.distance;
+                float distance = (p - center).sqrMagnitude;
+                if (distance >= best) continue;
+                best = distance;
+                position = p;
+            }
+            return position;
         }
 
         void Apply(float pointGain, float spotGain)

@@ -1,112 +1,205 @@
 using System;
 using System.Collections.Generic;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
 namespace HelloWorldRoom
 {
-    // Oriented solid boxes are shared between the light-space z-buffer and the
-    // Metal triangle acceleration structure. Door trim moves with the leaf.
+    // A face is a connected, nearly planar patch in one submesh. Keep its identity
+    // independent of tessellation and of the two-triangle packing used by Metal.
     internal sealed class TwoRoomsBounceGeometry
     {
-        struct Solid
+        sealed class Part
         {
-            public BoxCollider box;
-            public Renderer renderer;
-            public Matrix4x4 transform;
-            public Vector3 size, center;
-            public bool active;
+            public MeshRenderer renderer;
+            public Mesh mesh;
+            public Material material;
+            public int submesh, firstPair, endPair, firstFace, endFace;
+            public Matrix4x4 matrix;
         }
 
-        Solid[] solids = Array.Empty<Solid>();
+        readonly List<Part> parts = new();
+        readonly List<Material> materials = new();
+        readonly List<Material> surfaces = new();
+        readonly List<Vector3> localVertices = new();
+        readonly List<Vector3> localNormals = new();
+        readonly List<int> pairFaces = new();
+        readonly Dictionary<Texture, Color> colors = new();
+        readonly HashSet<Mesh> warned = new();
         public Vector4[] Vertices { get; private set; } = Array.Empty<Vector4>();
         public Vector3[] Normals { get; private set; } = Array.Empty<Vector3>();
-        public int FaceCount { get; private set; }
-        readonly Dictionary<Texture, Color> colors = new();
-        readonly List<Solid> found = new();
-        readonly List<Renderer> surfaces = new();
+        public int FaceCount => surfaces.Count;
+        public int PairCount => pairFaces.Count;
+        public int FaceForPair(int pair) => pairFaces[pair];
 
-        public bool Scan(Camera camera)
+        public bool Scan(Camera camera, bool refresh = false)
         {
-            found.Clear();
-            foreach (var box in Object.FindObjectsByType<BoxCollider>())
+            int used = 0;
+            foreach (var renderer in Object.FindObjectsByType<MeshRenderer>())
             {
-                if (box.isTrigger || (camera.cullingMask & (1 << box.gameObject.layer)) == 0 ||
-                    !box.TryGetComponent<Renderer>(out var renderer)) continue;
-                found.Add(new Solid { box = box, renderer = renderer });
+                if (!renderer.enabled || renderer.forceRenderingOff ||
+                    (camera.cullingMask & (1 << renderer.gameObject.layer)) == 0 ||
+                    !renderer.TryGetComponent<MeshFilter>(out var filter)) continue;
+                Mesh mesh = filter.sharedMesh;
+                if (!mesh || !mesh.HasVertexAttribute(VertexAttribute.Position)) continue;
+#if !UNITY_EDITOR
+                if (!mesh.isReadable)
+                {
+                    if (warned.Add(mesh)) Debug.LogWarning("Enable Read/Write for mesh bounce: " + mesh.name, renderer);
+                    continue;
+                }
+#endif
+                renderer.GetSharedMaterials(materials);
+                int first = renderer.isPartOfStaticBatch ? renderer.subMeshStartIndex : 0;
+                int end = renderer.isPartOfStaticBatch ? Mathf.Min(mesh.subMeshCount, first + materials.Count) : mesh.subMeshCount;
+                for (int sub = first; sub < end && materials.Count > 0; sub++)
+                {
+                    var mat = materials[Mathf.Min(sub - first, materials.Count - 1)];
+                    if (!mat || mat.renderQueue > 2500 || mesh.GetTopology(sub) != MeshTopology.Triangles) continue;
+                    if (used == parts.Count) parts.Add(new Part());
+                    var part = parts[used++];
+                    if (part.renderer == renderer && part.mesh == mesh && part.submesh == sub && part.material == mat)
+                        continue;
+                    part.renderer = renderer;
+                    part.mesh = mesh;
+                    part.submesh = sub;
+                    part.material = mat;
+                    refresh = true;
+                }
             }
-            if (found.Count == solids.Length)
+            if (used < parts.Count)
             {
-                int i = 0;
-                while (i < solids.Length && solids[i].box == found[i].box && solids[i].renderer == found[i].renderer) i++;
-                if (i == solids.Length) return false;
+                parts.RemoveRange(used, parts.Count - used);
+                refresh = true;
             }
-            solids = found.ToArray();
-            Vertices = new Vector4[solids.Length * 36];
-            Normals = new Vector3[solids.Length * 6];
-            return true;
-        }
-
-        public bool Update(bool changed)
-        {
-            for (int i = 0; i < solids.Length; ++i)
-            {
-                ref Solid solid = ref solids[i];
-                var box = solid.box;
-                bool active = box && box.enabled && !box.isTrigger && solid.renderer &&
-                    solid.renderer.enabled && !solid.renderer.forceRenderingOff && box.gameObject.activeInHierarchy;
-                if (active != solid.active) changed = true;
-                solid.active = active;
-                if (!active) continue;
-                var matrix = box.transform.localToWorldMatrix;
-                changed |= matrix != solid.transform || box.size != solid.size || box.center != solid.center;
-                solid.transform = matrix;
-                solid.size = box.size;
-                solid.center = box.center;
-            }
-            if (!changed) return false;
+            if (!refresh) return false;
+            localVertices.Clear();
+            localNormals.Clear();
+            pairFaces.Clear();
             surfaces.Clear();
-            FaceCount = 0;
-            foreach (var solid in solids)
+            foreach (var part in parts)
             {
-                if (!solid.active) continue;
-                surfaces.Add(solid.renderer);
-                var m = solid.transform;
-                Vector3 c = m.MultiplyPoint3x4(solid.center);
-                Vector3 h = solid.size * .5f;
-                Vector3 x = m.MultiplyVector(Vector3.right * h.x);
-                Vector3 y = m.MultiplyVector(Vector3.up * h.y);
-                Vector3 z = m.MultiplyVector(Vector3.forward * h.z);
-                Pair(c, x, y, z);
-                Pair(c, y, z, x);
-                Pair(c, z, x, y);
+                part.firstPair = PairCount;
+                part.firstFace = FaceCount;
+                Append(part);
+                part.endPair = PairCount;
+                part.endFace = FaceCount;
             }
+            Vertices = new Vector4[localVertices.Count];
+            Normals = new Vector3[FaceCount];
             return true;
         }
 
-        void Pair(Vector3 center, Vector3 axis, Vector3 u, Vector3 v)
+        // Join only triangles sharing a complete edge. Using positions also joins UV seams.
+        readonly Dictionary<(Vector3, Vector3), int> edges = new();
+        readonly List<int> parents = new();
+        readonly List<Vector3> directions = new();
+        readonly List<int> triangles = new();
+        readonly Dictionary<int, int> faceIds = new();
+        readonly Dictionary<int, int> openPairs = new();
+
+        int Root(int i)
         {
-            Vector3 normal = Vector3.Cross(u, v).normalized;
-            if (Vector3.Dot(normal, axis) < 0) normal = -normal;
-            Face(center + axis, u, v, normal);
-            Face(center - axis, u, v, -normal);
+            while (parents[i] != i) i = parents[i] = parents[parents[i]];
+            return i;
         }
 
-        void Face(Vector3 c, Vector3 u, Vector3 v, Vector3 normal)
+        void Join(Vector3 a, Vector3 b, int triangle)
         {
-            int k = FaceCount * 6;
-            Vertices[k] = Vertices[k + 3] = c - u - v;
-            Vertices[k + 1] = c + u - v;
-            Vertices[k + 2] = Vertices[k + 4] = c + u + v;
-            Vertices[k + 5] = c - u + v;
-            Normals[FaceCount++] = normal;
+            if (edges.TryGetValue((b, a), out int other))
+            {
+                int left = Root(other), right = Root(triangle);
+                if (left != right && Vector3.Dot(directions[left], directions[right]) > .9999f)
+                    parents[right] = left;
+            }
+            edges[(a, b)] = triangle;
+        }
+
+        void Append(Part part)
+        {
+            Mesh mesh = part.mesh;
+#if UNITY_EDITOR
+            using var data = UnityEditor.MeshUtility.AcquireReadOnlyMeshData(mesh);
+#else
+            using var data = Mesh.AcquireReadOnlyMeshData(mesh);
+#endif
+            using var positions = new NativeArray<Vector3>(mesh.vertexCount, Allocator.Temp);
+            using var indices = new NativeArray<int>(data[0].GetSubMesh(part.submesh).indexCount, Allocator.Temp);
+            data[0].GetVertices(positions);
+            data[0].GetIndices(indices, part.submesh, true);
+            edges.Clear();
+            parents.Clear();
+            directions.Clear();
+            triangles.Clear();
+            faceIds.Clear();
+            openPairs.Clear();
+            for (int i = 0; i + 2 < indices.Length; i += 3)
+            {
+                Vector3 a = positions[indices[i]], b = positions[indices[i+1]], c = positions[indices[i+2]];
+                Vector3 normal = Vector3.Cross(b - a, c - a);
+                if (normal.sqrMagnitude < 1e-16f) continue;
+                int t = parents.Count;
+                parents.Add(t);
+                directions.Add(normal / normal.magnitude);
+                triangles.Add(i);
+                Join(a, b, t);
+                Join(b, c, t);
+                Join(c, a, t);
+            }
+            for (int t = 0; t < triangles.Count; t++)
+            {
+                int root = Root(t);
+                if (!faceIds.TryGetValue(root, out int face))
+                {
+                    faceIds[root] = face = FaceCount;
+                    localNormals.Add(directions[root]);
+                    surfaces.Add(part.material);
+                }
+                int i = triangles[t];
+                Vector3 a = positions[indices[i]], b = positions[indices[i+1]], c = positions[indices[i+2]];
+                // The native ABI reports primitive_id / 2. Never pair different patches.
+                // An unmatched triangle gets a zero-area second primitive.
+                if (openPairs.Remove(face, out int offset))
+                {
+                    localVertices[offset] = a;
+                    localVertices[offset + 1] = b;
+                    localVertices[offset + 2] = c;
+                }
+                else
+                {
+                    pairFaces.Add(face);
+                    localVertices.Add(a); localVertices.Add(b); localVertices.Add(c);
+                    openPairs.Add(face, localVertices.Count);
+                    localVertices.Add(c); localVertices.Add(c); localVertices.Add(c);
+                }
+            }
+        }
+
+        public bool Update(bool rebuild)
+        {
+            bool changed = rebuild;
+            foreach (var part in parts)
+            {
+                var r = part.renderer;
+                bool active = r && r.enabled && !r.forceRenderingOff && r.gameObject.activeInHierarchy;
+                var matrix = !active ? Matrix4x4.zero : r.isPartOfStaticBatch ? Matrix4x4.identity : r.localToWorldMatrix;
+                if (!rebuild && matrix == part.matrix) continue;
+                changed = true;
+                part.matrix = matrix;
+                var normalMatrix = active ? matrix.inverse.transpose : Matrix4x4.zero;
+                for (int i = part.firstFace; i < part.endFace; i++)
+                    Normals[i] = normalMatrix.MultiplyVector(localNormals[i]).normalized;
+                for (int i = part.firstPair * 6; i < part.endPair * 6; i++)
+                    Vertices[i] = matrix.MultiplyPoint3x4(localVertices[i]);
+            }
+            return changed;
         }
 
         public Color Reflectance(int face)
         {
-            var renderer = surfaces[face / 6];
-            Material material = renderer ? renderer.sharedMaterial : null;
+            Material material = surfaces[face];
             if (!material) return Color.black;
             Color color = Color.white;
             if (material.HasProperty("_BaseMap") && material.GetTexture("_BaseMap") is Texture2D texture)

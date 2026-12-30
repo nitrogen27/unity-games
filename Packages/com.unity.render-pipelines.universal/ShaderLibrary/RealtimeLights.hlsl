@@ -248,7 +248,7 @@ Light GetAdditionalLight(uint i, float3 positionWS, half4 shadowMask, bool recei
     {
         light.shadowAttenuation = 1.0;
         if (receiveShadows && light.distanceAttenuation > 0)
-            light.shadowAttenuation = TRLocalVisibility(_AdditionalLightsPosition[lightIndex].xyz, positionWS);
+            light.shadowAttenuation = TRLocalVisibility(_AdditionalLightsPosition[lightIndex].xyz, positionWS, lightIndex);
     }
     else
         light.shadowAttenuation = AdditionalLightShadow(lightIndex, positionWS, light.direction, shadowMask, occlusionProbeChannels, receiveShadows);

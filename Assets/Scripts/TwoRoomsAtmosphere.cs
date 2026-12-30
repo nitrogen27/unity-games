@@ -23,6 +23,7 @@ namespace HelloWorldRoom
             var camera = renderingData.cameraData;
             if (!material || camera.renderType == CameraRenderType.Overlay ||
                 camera.cameraType != CameraType.Game && camera.cameraType != CameraType.SceneView) return;
+            TwoRoomsRayMode.Current?.Direct?.RequestHaze(camera.camera, material.GetFloat("_MaxDistance"), halfResolution);
             pass.material = material;
             pass.halfResolution = halfResolution;
             renderer.EnqueuePass(pass);

@@ -1,0 +1,44 @@
+#pragma kernel Prepare
+#pragma kernel PrepareHaze
+#pragma only_renderers metal
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+#include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareNormalsTexture.hlsl"
+
+RWTexture2D<float4> _TRSurface;
+float4 _TRSize;
+
+[numthreads(8,8,1)]
+void Prepare(uint2 pixel : SV_DispatchThreadID)
+{
+    if (any(pixel >= (uint2)_TRSize.xy)) return;
+    float depth = LoadSceneDepth(pixel);
+    float3 normal = LoadSceneNormals(pixel);
+    if (depth <= 0 || dot(normal, normal) < .25)
+    {
+        _TRSurface[pixel] = 0;
+        return;
+    }
+    float2 uv = (pixel + .5) * _TRSize.zw;
+    float3 world = ComputeWorldSpacePosition(uv, depth, UNITY_MATRIX_I_VP);
+    uint3 n = (uint3)round(saturate(normal * .5 + .5) * 255);
+    // Negative w is never interpreted as a completed visibility mask.
+    _TRSurface[pixel] = float4(world, -float(n.x | (n.y << 8) | (n.z << 16)));
+}
+
+#include "../Shaders/TwoRoomsHaze.hlsl"
+float4 _TRHazeSettings; // maximum distance, half resolution, scattering pixel scale xy
+
+[numthreads(8,8,1)]
+void PrepareHaze(uint2 pixel : SV_DispatchThreadID)
+{
+    if (any(pixel >= (uint2)_TRSize.xy)) return;
+    float2 center = pixel + .5;
+    // A half-resolution pixel can lie exactly on a full-resolution depth
+    // texel boundary. Match the fragment shader's rounding and UV transform.
+    float2 uv = GetNormalizedScreenSpaceUV(center * _TRHazeSettings.zw);
+    float3 segment = ComputeWorldSpacePosition(uv, SampleSceneDepth(uv), UNITY_MATRIX_I_VP) - GetCameraPositionWS();
+    segment *= min(1.0, _TRHazeSettings.x / max(length(segment), 1e-6));
+    float jitter = TRHazeJitter(center, _TRHazeSettings.y > 0);
+    _TRSurface[pixel] = float4(segment, -1.0 - jitter);
+}

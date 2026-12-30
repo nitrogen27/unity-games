@@ -154,6 +154,12 @@ namespace HelloWorldRoom
             ReadDisplay();
             Adapt(elapsed);
             text = $"FPS {Fps:0} / {RefreshHz:0.#} Hz   {(lighting ? lighting.ModeName : "RT OFF")}";
+            var rayMode = TwoRoomsRayMode.Current;
+            if (rayMode)
+            {
+                string label = rayMode.Direct?.UsingHaze == true ? "Shadows + Fog" : "Shadows";
+                text = $"FPS {Fps:0} / {RefreshHz:0.#} Hz   GI {(lighting ? lighting.ModeName : "OFF")}\n{label}  {rayMode.ShadowMode}";
+            }
             elapsed = 0;
             frames = 0;
         }
@@ -162,7 +168,7 @@ namespace HelloWorldRoom
         {
             if (Event.current.type != EventType.Repaint) return;
             float scale = Mathf.Clamp(Screen.height / 540f, 1, 2);
-            var plate = new Rect(Screen.width - 244 * scale, 10 * scale, 234 * scale, 28 * scale);
+            var plate = new Rect(Screen.width - 244 * scale, 10 * scale, 234 * scale, (TwoRoomsRayMode.Current ? 47 : 28) * scale);
             style ??= new GUIStyle { fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             style.fontSize = Mathf.RoundToInt(Mathf.Min(14 * scale, 24));
             style.normal.textColor = Fps < (raster ? 59.5f : .95f * RefreshHz) ? new Color(1, .62f, .36f) : Color.white;

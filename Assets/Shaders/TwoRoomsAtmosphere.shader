@@ -27,6 +27,13 @@ Shader "WolfMini/Two Rooms Atmosphere"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Lighting.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
+            #include "TwoRoomsHaze.hlsl"
+
+            #if defined(SHADER_API_METAL)
+                TEXTURE2D_FLOAT(_TRHazeMask);
+                float _TRHazeSteps;
+            #endif
+
             CBUFFER_START(UnityPerMaterial)
                 float _SunScatter, _LocalScatter, _MaxDistance;
             CBUFFER_END
@@ -51,8 +58,24 @@ Shader "WolfMini/Two Rooms Atmosphere"
                 float end = min(_MaxDistance, length(segment));
                 float3 value = 0;
 
-                // Integrate only the visible stretch of each ray. Moving blockers and
-                // the bars of the window are read from the current directional map.
+                int steps = (int)_ScatteringParams.z;
+                if (_TRRayShadows > 0.5 && _TRSunSteps > 0) steps = (int)_TRSunSteps;
+                bool useHazeMask = false;
+                float litSteps = 0;
+                #if defined(SHADER_API_METAL)
+                    float4 haze = 0;
+                    if (_TRRayShadows > 0.5 && _TRHazeSteps == steps)
+                    {
+                        haze = LOAD_TEXTURE2D(_TRHazeMask, (uint2)positionCS.xy);
+                        // w stores 64 * (lit steps + 1) + segment length in metres.
+                        float code = floor(haze.w / 64);
+                        litSteps = code - 1;
+                        useHazeMask = code >= 1 && litSteps <= steps &&
+                            abs(haze.w - code * 64 - end) < max(.002, end * .0005);
+                    }
+                #endif
+
+                // Integrate only the visible stretch of each ray.
                 bool sunHaze = _TRRayShadows > 0.5;
                 #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE)
                     sunHaze = true;
@@ -60,28 +83,19 @@ Shader "WolfMini/Two Rooms Atmosphere"
                 if (sunHaze)
                 {
                     Light sun = GetMainLight();
-                    int steps = (int)_ScatteringParams.z;
-                    if (_TRRayShadows > 0.5 && _TRSunSteps > 0) steps = (int)_TRSunSteps;
                     float dt = end / steps;
-                    float2 noiseUV = positionCS.xy + 5.588 * floor(frac(_Time.y * 7.5) * 8);
-                    float jitter = frac(52.982 * frac(dot(noiseUV, float2(.06711056,.00583715))));
-                    if (_ScatteringParams.x > 1.0)
-                    {
-                        // Each 4x4 footprint gets all 16 ray offsets. Permute the
-                        // Bayer ranks over time so a fixed grid cannot imprint on the beam.
-                        uint2 pixel = (uint2)positionCS.xy;
-                        uint2 bits = uint2(pixel.x ^ pixel.y, pixel.y);
-                        uint rank = ((bits.x & 1u) << 3) | ((bits.y & 1u) << 2)
-                                  | (bits.x & 2u) | ((bits.y & 2u) >> 1);
-                        uint phase = (uint)(frac(_Time.y * 3.75) * 16);
-                        jitter = ((rank ^ ((phase * 11u) & 15u)) + jitter) / 16.0;
-                    }
                     float illuminated = 0;
-                    [loop] for (int j = 0; j < steps; ++j)
+                    if (useHazeMask)
+                        illuminated = litSteps;
+                    else
                     {
-                        float3 p = eye + ray * ((j + jitter) * dt);
-                        if (_TRRayShadows > 0.5) { if (any(sun.color > 0)) illuminated += TRTrace(p, sun.direction, 1000); }
-                        else illuminated += SampleMainLightRealtimeShadow(TransformWorldToShadowCoord(p, false), false);
+                        float jitter = TRHazeJitter(positionCS.xy, _ScatteringParams.x > 1.0);
+                        [loop] for (int j = 0; j < steps; ++j)
+                        {
+                            float3 p = eye + ray * ((j + jitter) * dt);
+                            if (_TRRayShadows > 0.5) { if (any(sun.color > 0)) illuminated += TRTrace(p, sun.direction, 1000); }
+                            else illuminated += SampleMainLightRealtimeShadow(TransformWorldToShadowCoord(p, false), false);
+                        }
                     }
                     float phase = .21 + .79 * pow(saturate(dot(ray,sun.direction)), 4.0);
                     value += sun.color * (illuminated * dt * phase * _SunScatter);
@@ -99,7 +113,18 @@ Shader "WolfMini/Two Rooms Atmosphere"
                         float3 offset = v - t * ray;
                         float h = sqrt(dot(offset, offset) + .025);
                         float3 samplePos = eye + ray * clamp(t - h * .33, 0, end);
-                        Light lamp = GetAdditionalLight(lightIndex, samplePos, half4(1,1,1,1), true);
+                        bool fromMask = false;
+                        #if defined(SHADER_API_METAL)
+                            fromMask = useHazeMask && lightIndex < (uint)_TRMetalParams.z;
+                        #endif
+                        Light lamp = GetAdditionalLight(lightIndex, samplePos, half4(1,1,1,1), !fromMask);
+                        #if defined(SHADER_API_METAL)
+                            if (fromMask)
+                            {
+                                uint slot = (uint)lightIndex + 1u;
+                                lamp.shadowAttenuation = ((uint)haze[slot / 22u] >> (slot % 22u)) & 1u;
+                            }
+                        #endif
                         float3 delta = _AdditionalLightsPosition[lightIndex].xyz - samplePos;
                         float rangeWeight = saturate(lamp.distanceAttenuation * dot(delta, delta));
                         // Limit the dense local haze to the immediate vicinity of the light.

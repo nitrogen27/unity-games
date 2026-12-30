@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 namespace HelloWorldRoom
 {
     // One light-space map for a spot, six 90 degree maps for a point light.
-    // Both paths return a face id and distance for the same solid angle samples.
+    // Both paths return a triangle pair id and distance for the same solid angle samples.
     internal sealed class TwoRoomsBounceMaps : IDisposable
     {
         [StructLayout(LayoutKind.Sequential)]
@@ -26,8 +26,8 @@ namespace HelloWorldRoom
         public readonly Sample[] samples;
         public readonly Hit[] hits;
         readonly View[] views;
-        readonly Vector3[] polygon = new Vector3[5];
-        readonly Vector3[] corners = new Vector3[4];
+        readonly Vector3[] polygon = new Vector3[4];
+        readonly Vector3[] corners = new Vector3[3];
         int viewCount, count;
         IntPtr context;
         public bool Metal => context != IntPtr.Zero;
@@ -90,12 +90,12 @@ namespace HelloWorldRoom
             }
         }
 
-        public void Draw(Vector4[] vertices, int faces, bool rebuild)
+        public void Draw(Vector4[] vertices, int pairs, bool rebuild)
         {
 #if UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
             if (Metal)
             {
-                if (TRSubmit(context, vertices, rebuild ? faces : 0, samples, count) == 1)
+                if (TRSubmit(context, vertices, rebuild ? pairs : 0, samples, count) == 1)
                 {
                     Pending = true;
                     return;
@@ -109,26 +109,24 @@ namespace HelloWorldRoom
             {
                 View view = views[v];
                 var inverse = Quaternion.Inverse(view.rotation);
-                for (int f = 0; f < faces; ++f)
+                for (int start = 0; start < pairs * 6; start += 3)
                 {
-                    int start = f * 6;
-                    corners[0] = inverse * ((Vector3)vertices[start] - view.origin);
-                    corners[1] = inverse * ((Vector3)vertices[start+1] - view.origin);
-                    corners[2] = inverse * ((Vector3)vertices[start+2] - view.origin);
-                    corners[3] = inverse * ((Vector3)vertices[start+5] - view.origin);
-                    Rasterize(view, f);
+                    if (vertices[start].Equals(vertices[start + 1])) continue;
+                    for (int k = 0; k < 3; k++)
+                        corners[k] = inverse * ((Vector3)vertices[start+k] - view.origin);
+                    Rasterize(view, start / 6);
                 }
             }
         }
 
-        // Clip the quad to the near plane and rasterize a triangle fan.
+        // Clip each independent triangle to the near plane, then rasterize the fan.
         // Interpolate inverse depth in projection space. No physics queries or ray marching.
         void Rasterize(View view, int face)
         {
             const float near = .005f;
             int n = 0;
-            Vector3 a = corners[3];
-            for (int i = 0; i < 4; i++)
+            Vector3 a = corners[2];
+            for (int i = 0; i < 3; i++)
             {
                 Vector3 b = corners[i];
                 if ((a.z >= near) != (b.z >= near))

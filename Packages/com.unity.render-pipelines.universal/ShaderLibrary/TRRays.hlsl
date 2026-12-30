@@ -1,8 +1,8 @@
 #ifndef TR_RAYS_INCLUDED
 #define TR_RAYS_INCLUDED
 
-// Prototype (scratch copy only): light visibility from rays against the scene
-// triangles, the same for every light. No shadow maps, no per-light bias.
+// Metal visibility for the depth prepass surface. Keep software ray queries
+// for missing receivers, other cameras and unsupported GPUs.
 struct TRNode { float4 lo; float4 hi; };        // lo.w = first child or triangle, hi.w = triangle count
 struct TRTri { float4 v0; float4 e1; float4 e2; };
 
@@ -18,6 +18,30 @@ float _TRRayShadows;                            // 0 = URP shadow maps, 1 = rays
 float _TRRaySamples;                            // rays per light
 float _TRSunSteps;                              // haze: tests along the view ray, 0 = as with maps
 static float3 _TRNormal = float3(0, 0, 0);      // surface normal; stays zero in the haze
+
+#if defined(SHADER_API_METAL)
+TEXTURE2D_FLOAT(_TRMetalMask);
+float4 _TRMetalParams; // width, height, additional light count, sun enabled
+#endif
+
+// -1 asks the caller to trace its original ray. Depth guards layers at silhouettes
+// and transparent surfaces that are absent from the opaque depth prepass.
+float TRMetalVisibility(float3 positionWS, uint slot)
+{
+#if defined(SHADER_API_METAL)
+    if (_TRMetalParams.x > 0 && dot(_TRNormal, _TRNormal) > .25 &&
+        (slot == 0 ? _TRMetalParams.w > 0 : slot <= (uint)_TRMetalParams.z))
+    {
+        float2 uv = ComputeNormalizedDeviceCoordinatesWithZ(positionWS, UNITY_MATRIX_VP).xy;
+        uint2 pixel = (uint2)(saturate(uv) * _TRMetalParams.xy);
+        float4 mask = LOAD_TEXTURE2D(_TRMetalMask, min(pixel, (uint2)_TRMetalParams.xy - 1u));
+        float distanceWS = length(positionWS - _WorldSpaceCameraPos);
+        if (mask.w > 0 && abs(mask.w - distanceWS) < max(.002, distanceWS * .0005))
+            return ((uint)mask[slot / 22u] >> (slot % 22u)) & 1u;
+    }
+#endif
+    return -1;
+}
 
 bool TRHitBox(float4 lo, float4 hi, float3 origin, float3 inverse, float tMax, out float tNear)
 {
@@ -114,11 +138,13 @@ float3 TRJitter(float3 p, int s)
     return frac(sin(k) * 43758.5453) * 2 - 1;
 }
 
-float TRLocalVisibility(float3 lightPosition, float3 positionWS)
+float TRLocalVisibility(float3 lightPosition, float3 positionWS, int lightIndex)
 {
     // A surface facing away gets nothing from the light: no ray needed. The haze has no normal.
     if (dot(_TRNormal, lightPosition - positionWS) < 0) return 0;
     float3 origin = positionWS + _TRNormal * 0.003;
+    float hardware = TRMetalVisibility(positionWS, (uint)lightIndex + 1u);
+    if (hardware >= 0) return hardware;
     float radius = TRLightRadius(lightPosition);
     int samples = max(1, (int)_TRRaySamples);
     float lit = 0;
@@ -137,6 +163,8 @@ float TRLocalVisibility(float3 lightPosition, float3 positionWS)
 float TRSunVisibility(float3 positionWS)
 {
     if (dot(_TRNormal, _MainLightPosition.xyz) < 0) return 0;
+    float hardware = TRMetalVisibility(positionWS, 0u);
+    if (hardware >= 0) return hardware;
     float3 origin = positionWS + _TRNormal * 0.003;
     int samples = max(1, (int)_TRRaySamples);
     float lit = 0;

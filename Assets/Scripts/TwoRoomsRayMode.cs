@@ -18,7 +18,7 @@ namespace HelloWorldRoom
         struct Tri { public Vector4 v0, e1, e2; }
         // A part with its own tree. A door leaf follows its transform; the side blockers
         // stay where they are and only count while their door is shut.
-        sealed class Part { public WolfDoor door; public Vector3 shut; public bool onlyWhileShut; public int root; }
+        sealed class Part { public WolfDoor door; public Vector3 shut; public bool onlyWhileShut; public int root, start; }
 
         static GraphicsBuffer nodeBuffer, triBuffer;
 
@@ -28,7 +28,12 @@ namespace HelloWorldRoom
         readonly Matrix4x4[] toLocal = new Matrix4x4[MaxInstances];
         readonly Vector4[] roots = new Vector4[MaxInstances];
         readonly Vector4[] lightData = new Vector4[64];
-        bool rays = true, ready;
+        TwoRoomsDirectShadows direct;
+        internal TwoRoomsDirectShadows Direct => direct;
+        bool rays = true, ready, preferMetal = true;
+        internal static TwoRoomsRayMode Current { get; private set; }
+        internal string ShadowMode => !rays ? "Maps" :
+            direct != null && direct.Enabled && direct.Verified ? "Metal RT" : "Software RT";
         Light[] lights = Array.Empty<Light>();
         float nextScan;
 
@@ -58,6 +63,10 @@ namespace HelloWorldRoom
             Bind(new List<Node> { default }, new List<Tri> { default });
             Shader.SetGlobalFloat("_TRRayShadows", 0);
             Shader.SetGlobalFloat("_TRInstanceCount", 0);
+            Shader.SetGlobalVector("_TRMetalParams", Vector4.zero);
+            Shader.SetGlobalTexture("_TRMetalMask", Texture2D.blackTexture);
+            Shader.SetGlobalFloat("_TRHazeSteps", 0);
+            Shader.SetGlobalTexture("_TRHazeMask", Texture2D.blackTexture);
         }
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -82,17 +91,34 @@ namespace HelloWorldRoom
             {
                 var leaf = door.transform;
                 var own = leaf.GetComponentsInChildren<MeshRenderer>();
-                parts.Add(new Part { door = door, shut = leaf.position, root = Append(Corners(own, leaf.worldToLocalMatrix), nodes, tris) });
+                parts.Add(new Part { door = door, shut = leaf.position, start = tris.Count, root = Append(Corners(own, leaf.worldToLocalMatrix), nodes, tris) });
 
                 // The narrow openings beside the leaf: blockers that only exist for the rays.
                 var sides = new List<Vector3>();
                 foreach (float x in new[] { -1.765f, 1.765f })
                     foreach (float z in new[] { -.24f, .24f })
                         AddBox(sides, leaf.parent.localToWorldMatrix * Matrix4x4.TRS(new Vector3(x, 1.94f, z), Quaternion.identity, new Vector3(.07f, 3.88f, .21f)));
-                parts.Add(new Part { door = door, shut = leaf.position, onlyWhileShut = true, root = Append(sides, nodes, tris) });
+                parts.Add(new Part { door = door, shut = leaf.position, onlyWhileShut = true, start = tris.Count, root = Append(sides, nodes, tris) });
             }
             if (parts.Count > MaxInstances) parts.RemoveRange(MaxInstances, parts.Count - MaxInstances);
             Bind(nodes, tris);
+#if UNITY_EDITOR_OSX || UNITY_STANDALONE_OSX
+            // Reuse the software tracer's exact triangles and instance boundaries,
+            // including the temporary blockers at the edges of a closed door.
+            var vertices = new Vector4[tris.Count * 3];
+            for (int i = 0; i < tris.Count; i++)
+            {
+                var t = tris[i];
+                vertices[3*i] = t.v0;
+                vertices[3*i+1] = t.v0 + t.e1;
+                vertices[3*i+2] = t.v0 + t.e2;
+            }
+            var counts = new int[parts.Count + 1];
+            for (int i = 0; i < counts.Length; i++)
+                counts[i] = (i == parts.Count ? tris.Count : parts[i].start) - (i == 0 ? 0 : parts[i-1].start);
+            direct = TwoRoomsDirectShadows.Create(vertices, counts);
+#endif
+            Current = this;
             ready = true;
             Set(true);
             Debug.Log($"Ray mode ready: triangles={tris.Count} nodes={nodes.Count} parts={parts.Count} build={watch.Elapsed.TotalMilliseconds:F0}ms");
@@ -120,6 +146,7 @@ namespace HelloWorldRoom
         void Set(bool on)
         {
             rays = on;
+            if (direct != null) direct.Enabled = rays && preferMetal;
             foreach (var strip in strips)
                 if (strip) strip.SetActive(on);
             Shader.SetGlobalFloat("_TRRayShadows", on ? 1 : 0);
@@ -133,6 +160,11 @@ namespace HelloWorldRoom
         void Update()
         {
             if (ready && Input.GetKeyDown(KeyCode.R)) Set(!rays);
+            if (ready && rays && direct != null && Input.GetKeyDown(KeyCode.T))
+            {
+                direct.Enabled = preferMetal = !preferMetal;
+                Debug.Log(preferMetal ? "Direct shadows: Metal requested" : "Direct shadows: software BVH");
+            }
         }
 
         void LateUpdate()
@@ -163,7 +195,9 @@ namespace HelloWorldRoom
                 var part = parts[i];
                 bool shut = (part.door.transform.position - part.shut).sqrMagnitude < 1e-4f;
                 if (!part.onlyWhileShut) toLocal[i] = part.door.transform.worldToLocalMatrix;
-                roots[i] = new Vector4(part.root, !part.onlyWhileShut || shut ? 1 : 0, 0, 0);
+                bool visible = !part.onlyWhileShut || shut;
+                roots[i] = new Vector4(part.root, visible ? 1 : 0, 0, 0);
+                direct?.SetInstance(i + 1, part.onlyWhileShut ? Matrix4x4.identity : part.door.transform.localToWorldMatrix, visible);
             }
             Shader.SetGlobalVectorArray("_TRLights", lightData);
             Shader.SetGlobalFloat("_TRLightCount", count);
@@ -174,7 +208,9 @@ namespace HelloWorldRoom
 
         void OnDestroy()
         {
+            if (Current == this) Current = null;
             if (ready) Set(false);
+            direct?.Dispose();
             BindPlaceholders();
         }
 
