@@ -39,7 +39,10 @@ namespace HelloWorldRoom
             int used = 0;
             foreach (var renderer in Object.FindObjectsByType<MeshRenderer>())
             {
+                // Same rule as direct shadows. A lamp sits inside its own housing, which
+                // casts none: as a blocker it would stop every bounce ray of that lamp.
                 if (!renderer.enabled || renderer.forceRenderingOff ||
+                    renderer.shadowCastingMode == ShadowCastingMode.Off ||
                     (camera.cullingMask & (1 << renderer.gameObject.layer)) == 0 ||
                     !renderer.TryGetComponent<MeshFilter>(out var filter)) continue;
                 Mesh mesh = filter.sharedMesh;

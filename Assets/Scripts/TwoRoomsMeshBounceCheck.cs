@@ -2,6 +2,7 @@
 using System;
 using UnityEditor;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
 namespace HelloWorldRoom
@@ -69,13 +70,36 @@ namespace HelloWorldRoom
                                 throw new Exception("Metal/raster mismatch at sample " + i);
                     }
                 }
+                // The demo lamps sit inside their own housings, which cast no shadows.
+                var housing = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                housing.layer = 31;
+                housing.transform.SetParent(root.transform, false);
+                housing.transform.localScale = Vector3.one * .4f;
+                housing.GetComponent<MeshRenderer>().shadowCastingMode = ShadowCastingMode.Off;
                 using var bounce = new TwoRoomsLocalBounce(camera, false);
                 bounce.Update(1, 1);
-                if (bounce.ActiveCount == 0) throw new Exception("No diffuse light from collider-free mesh");
+                if (bounce.ActiveCount == 0)
+                    throw new Exception("No diffuse light from collider-free mesh around a lamp housing");
+                if (metal.Metal)
+                {
+                    // Metal answers a frame late. The last light has to stay on meanwhile.
+                    using var moving = new TwoRoomsLocalBounce(camera, true);
+                    double deadline = EditorApplication.timeSinceStartup + 2;
+                    while (moving.ActiveCount == 0)
+                    {
+                        if (EditorApplication.timeSinceStartup > deadline) throw new TimeoutException("Metal bounce test");
+                        moving.Update(1, 1);
+                        System.Threading.Thread.Sleep(1);
+                    }
+                    if (!moving.Verified) throw new Exception("Metal bounce fell back to raster");
+                    wall.transform.localPosition += Vector3.right * .05f;
+                    moving.Update(1, 1);
+                    if (moving.ActiveCount == 0) throw new Exception("Diffuse light went out while a mesh was moving");
+                }
                 wall.SetActive(false);
                 bounce.Update(1, 1);
                 if (bounce.ActiveCount != 0) throw new Exception("Disabled mesh still contributes light");
-                Debug.Log($"Mesh bounce PASS: no collider, opening, submeshes, motion, diffuse return, raster, Metal={metal.Verified}");
+                Debug.Log($"Mesh bounce PASS: no collider, opening, submeshes, motion, diffuse return, lamp housing, raster, Metal={metal.Verified}");
             }
             finally
             {

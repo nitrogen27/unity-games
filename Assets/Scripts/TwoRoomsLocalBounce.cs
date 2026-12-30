@@ -99,8 +99,9 @@ namespace HelloWorldRoom
             }
 
             if (Time.unscaledTime >= scanAt) Scan();
+            // Moving a mesh keeps its face numbers, so the last patches stay lit until the
+            // new rays return (a frame later with Metal). Only Scan() renumbers faces.
             rebuild = geometry.Update(rebuild);
-            if (rebuild) patchCount = 0;
             candidates.Clear();
             foreach (var light in lights)
                 if (Priority(light) >= 0) candidates.Add(light);
@@ -220,6 +221,7 @@ namespace HelloWorldRoom
                 float gain = source.type == LightType.Spot ? spotGain : pointGain;
                 if (gain <= 0) continue;
                 var normal = geometry.Normals[patch.face];
+                if (normal == Vector3.zero) continue; // its mesh was switched off
                 Color color = source.color.linear * geometry.Reflectance(patch.face);
                 if (source.useColorTemperature) color *= Mathf.CorrelatedColorTemperatureToRGB(source.colorTemperature);
                 float peak = color.maxColorComponent;
