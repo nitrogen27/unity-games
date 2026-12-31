@@ -44,3 +44,16 @@ The target experience is a compact handmade E1M1-style environment:
 - Existing teammate/user changes were not reverted or overwritten.
 - If implementation files were changed, relevant Unity/editor validation or tests were run and the results are noted in the PR.
 - If this is documentation-only, the PR states that no runtime validation was required.
+
+## LIGHTING POLICY — REAL SOURCES ONLY
+
+User requirement (2026-12-31): no auxiliary light sources anywhere in this project. This applies to every scene, prefab, runtime component, renderer, platform, quality preset and fallback path, including the nested Unity project.
+
+- Only authored physical emitters are allowed: actual lamps, the player's real flashlight, emissive surfaces, the sun and the external sky/environment. An analytic light may represent an actual fixture, but its energy must be counted once.
+- Do not create or retain point, spot, area or directional lights to imitate indirect illumination, reflected light, ambient fill, window sky spill, rim lighting, or to conceal rendering defects. Runtime lights named `Diffuse return (runtime)` and the artificial `Window skylight (raster)` spot are examples of prohibited helpers.
+- Compute diffuse bounce and specular reflections from the real emitters, scene geometry and material response. A physically based sky/environment is allowed; an extra local light standing in for sky entering a window is not. Cached or baked lighting must derive from the real emitters and respect the supported occlusion changes.
+- Do not replace prohibited helper lights with fake emissive meshes, glow decals, reflection quads or unoccluded additive shader terms serving the same purpose. Artistic lighting adjustments must modify the real sources, materials or exposure.
+- Real geometry must block both direct and indirect light. Door closure, moving occluders, light changes and visibility changes must invalidate affected lighting/history data. Reject asynchronous results from obsolete scene states; do not keep an old bounce patch or reflection visible merely while waiting for a newer GPU result.
+- Fix the visibility, light-transport or temporal-reconstruction cause of an artifact. Do not mask it with extra lights, delayed fades, arbitrary ambient illumination or excessive bloom.
+- Existing helper-light implementations violate this policy and must be replaced when their lighting path is corrected; do not treat them as an accepted baseline or introduce them as a performance fallback.
+- For lighting changes, inspect both serialized and runtime-created sources. Verify source isolation and the enter/leave/close-door sequence with a stationary camera as well as a moving camera. Check that blocked paths produce no residual illumination and that diffuse bounce does not create an artificial punctual specular highlight. Report actual runtime verification separately from static code review.
