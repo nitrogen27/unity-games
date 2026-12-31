@@ -70,6 +70,21 @@ namespace UnityEngine.Rendering.Universal
         }
 #endif
 
+        public bool AffectsLighting(SurfaceCacheWorldChangeSet changes)
+        {
+            if (changes.HasGeometryOrLightChanges) return true;
+            foreach (var item in changes.LightTransformChangedList)
+                if (item is Light light && light.isActiveAndEnabled && light.intensity > 0 && light.bounceIntensity > 0)
+                    return true;
+            // Post-processing materials change every frame; they do not belong
+            // to the transport world and must not continually flush its cache.
+            foreach (var item in changes.MaterialChangedList)
+                if (item is Material material &&
+                    (_sharedMaterials.IsReferenced(material.GetEntityId()) || material == RenderSettings.skybox))
+                    return true;
+            return false;
+        }
+
         public void Update(SurfaceCacheWorldChangeSet changes, AmbientMode ambientMode, Material skyboxMaterial,
             Color ambientSkycolor, Color ambientEquatorColor, Color ambientGroundColor, float materialEnvIntensityMultiplier,
             bool divideEnvIntensityByPI, uint renderingLayerMaskFilter, SurfaceCacheWorld world)
@@ -323,7 +338,13 @@ namespace UnityEngine.Rendering.Universal
             public EntityId Key => _renderer.GetEntityId();
 
             // In an open subscene the live-converted entities are the source of truth, not the authoring renderers.
-            public bool Visible => _renderer.enabled && _renderer.gameObject.activeInHierarchy && !_renderer.gameObject.scene.isSubScene && !IsInPreviewScene(_renderer) && IsInGlobalIlluminationLOD(_renderer);
+            // Honor the same authored occluders as direct shadows. In particular,
+            // analytic fixtures use a visible, non-shadow-casting diffuser; treating
+            // that display mesh as opaque would seal its real source inside itself.
+            public bool Visible => _renderer.enabled && !_renderer.forceRenderingOff &&
+                _renderer.shadowCastingMode != ShadowCastingMode.Off &&
+                _renderer.gameObject.activeInHierarchy && !_renderer.gameObject.scene.isSubScene &&
+                !IsInPreviewScene(_renderer) && IsInGlobalIlluminationLOD(_renderer);
 
             // A renderer outside any LODGroup contributes, matching an entity without a MeshLODComponent.
             static bool IsInGlobalIlluminationLOD(MeshRenderer renderer)
@@ -1436,3 +1457,4 @@ namespace UnityEngine.Rendering.Universal
 }
 
 #endif
+

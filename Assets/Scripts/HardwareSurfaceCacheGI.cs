@@ -3,12 +3,16 @@ using UnityEngine.Rendering.Universal;
 
 namespace HelloWorldRoom
 {
-    // URP creates every registered renderer, including ones no camera uses.
-    // Block the compute fallback before URP allocates a ray tracing context.
+    // Keep the class and GUID for serialized renderer compatibility.
+    // Unity's compute backend traces the same scene when hardware RT is unavailable.
     public sealed class HardwareSurfaceCacheGI : SurfaceCacheGIRendererFeature
     {
-        public static bool Supported =>
+        public static bool HardwareSupported =>
             (RayTracingContext.GetCapabilities(RayTracingBackend.Hardware)
+                & CapabilityMask.InlineRayTracing) != 0;
+
+        public static bool Supported => HardwareSupported ||
+            (RayTracingContext.GetCapabilities(RayTracingBackend.Compute)
                 & CapabilityMask.InlineRayTracing) != 0;
 
         public override void Create()
@@ -23,3 +27,4 @@ namespace HelloWorldRoom
         }
     }
 }
+

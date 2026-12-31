@@ -45,7 +45,6 @@ namespace HelloWorldRoom
         internal string ShadowMode => !rays ? "Maps" :
             direct != null && direct.Enabled && direct.Verified ? "Metal RT" : "Software RT";
         Light[] lights = Array.Empty<Light>();
-        float nextScan;
 
 #if UNITY_EDITOR
         // The lit shaders declare the ray buffers in edit mode too: without a binding Metal skips the draw.
@@ -189,16 +188,14 @@ namespace HelloWorldRoom
         void LateUpdate()
         {
             if (!ready || !rays) return;
-            if (Time.unscaledTime >= nextScan)
-            {
-                lights = FindObjectsByType<Light>();
-                nextScan = Time.unscaledTime + .25f;
-            }
+            // New real sources must participate immediately, including the first
+            // frame of the flashlight. Disabled lamps must not occupy the 64 slots.
+            lights = FindObjectsByType<Light>();
             int count = 0;
             foreach (var light in lights)
             {
-                if (!light) continue;
-                // Lights can appear later (flashlight, bounce helpers). Surfaces never read their
+                if (!light || !light.isActiveAndEnabled || light.intensity <= 0) continue;
+                // Real sources can appear later (flashlight). Surfaces never read their
                 // maps here; they are rendered only while the haze needs them.
                 if (RayHaze && light.shadows != LightShadows.None) { original[light] = light.shadows; light.shadows = LightShadows.None; }
                 if (light.type != LightType.Directional && count < 64)
@@ -396,3 +393,4 @@ namespace HelloWorldRoom
         }
     }
 }
+

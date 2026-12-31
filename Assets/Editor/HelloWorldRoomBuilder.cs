@@ -28,7 +28,7 @@ namespace HelloWorldRoom.Editor
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
             scene.name = "HelloWorldRoom";
 
-            RenderSettings.ambientLight = new Color(0.45f, 0.47f, 0.50f);
+            RenderSettings.ambientLight = Color.black;
             RenderSettings.fog = true;
             RenderSettings.fogColor = new Color(0.62f, 0.67f, 0.70f);
             RenderSettings.fogDensity = 0.012f;
@@ -273,13 +273,6 @@ namespace HelloWorldRoom.Editor
             point.color = new Color(1f, 0.78f, 0.48f);
             roomLight.transform.position = new Vector3(-2.7f, 1.45f, 1.6f);
 
-            GameObject fillLight = new GameObject("Cool Fill Light");
-            Light fill = fillLight.AddComponent<Light>();
-            fill.type = LightType.Point;
-            fill.range = 8f;
-            fill.intensity = 2f;
-            fill.color = new Color(0.48f, 0.82f, 1f);
-            fillLight.transform.position = new Vector3(3.5f, 2.2f, -2.8f);
         }
 
         private static void CreatePlayer()
@@ -785,7 +778,7 @@ namespace HelloWorldRoom.Editor
             }
 
             RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.07f, 0.06f, 0.05f);
+            RenderSettings.ambientLight = Color.black;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = new Color(0.18f, 0.13f, 0.08f);
@@ -950,3 +943,4 @@ namespace HelloWorldRoom.Editor
         }
     }
 }
+

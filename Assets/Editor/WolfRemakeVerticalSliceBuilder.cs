@@ -189,21 +189,6 @@ namespace HelloWorldRoom.Editor
             directionalLight.intensity = 0.22f;
             directional.transform.rotation = Quaternion.Euler(55f, -35f, 0f);
 
-            GameObject lowerFill = new GameObject("Lower Blue Fill Light");
-            lowerFill.transform.position = new Vector3(-4.2f, 2.1f, -3.5f);
-            Light lowerLight = lowerFill.AddComponent<Light>();
-            lowerLight.type = LightType.Point;
-            lowerLight.color = new Color(0.35f, 0.55f, 1f);
-            lowerLight.range = 8f;
-            lowerLight.intensity = 1.2f;
-
-            GameObject upperWarm = new GameObject("Upper Warm Fill Light");
-            upperWarm.transform.position = new Vector3(3.8f, 4.7f, 6.2f);
-            Light upperLight = upperWarm.AddComponent<Light>();
-            upperLight.type = LightType.Point;
-            upperLight.color = new Color(1f, 0.54f, 0.28f);
-            upperLight.range = 9f;
-            upperLight.intensity = 2.1f;
         }
 
         private static void CreatePlayer(WolfTextures textures)
@@ -260,7 +245,7 @@ namespace HelloWorldRoom.Editor
         private static void ConfigureRenderSettings()
         {
             RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.055f, 0.055f, 0.07f);
+            RenderSettings.ambientLight = Color.black;
             RenderSettings.fog = true;
             RenderSettings.fogMode = FogMode.ExponentialSquared;
             RenderSettings.fogColor = new Color(0.035f, 0.035f, 0.045f);
@@ -1008,3 +993,4 @@ namespace HelloWorldRoom.Editor
         }
     }
 }
+

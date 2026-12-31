@@ -47,10 +47,10 @@ namespace WolfMini.EditorTools
 
             // Warm, low-key ambient; local lamps and probes carry the cinematic contrast.
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.310f, 0.290f, 0.250f);
-            RenderSettings.ambientEquatorColor = new Color(0.185f, 0.195f, 0.220f);
-            RenderSettings.ambientGroundColor = new Color(0.215f, 0.220f, 0.235f);
-            RenderSettings.ambientIntensity = 0.74f;
+            RenderSettings.ambientSkyColor = Color.black;
+            RenderSettings.ambientEquatorColor = Color.black;
+            RenderSettings.ambientGroundColor = Color.black;
+            RenderSettings.ambientIntensity = 0f;
             RenderSettings.reflectionIntensity = 0.86f;
             RenderSettings.reflectionBounces = 1;
             RenderSettings.defaultReflectionResolution = 256;
@@ -180,3 +180,4 @@ namespace WolfMini.EditorTools
         }
     }
 }
+

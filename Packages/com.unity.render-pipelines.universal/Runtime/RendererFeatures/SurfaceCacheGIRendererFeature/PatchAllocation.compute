@@ -1,6 +1,7 @@
 #pragma only_renderers d3d11 playstation xboxone xboxseries vulkan metal glcore ps5 switch2
 #pragma kernel AllocateMono DISABLE_TEXTURE2D_X_ARRAY
 #pragma kernel AllocateSinglePassStereoInstancing
+#pragma kernel InvalidateHistory
 #pragma multi_compile _ _EXPOSURE
 
 #define PATCH_UTIL_USE_RW_PATCH_IRRADIANCE_BUFFER
@@ -36,6 +37,20 @@ TYPED_TEXTURE2D_X(float3, _PreviousLowResScreenIrradiancesL12);
 TYPED_TEXTURE2D_X(float, _PreviousLowResScreenNdcDepths);
 
 uint _FrameIdx;
+uint _HistoryCellCount;
+uint _HistoryRingCount;
+
+// Invalidate references, not allocations. Newly allocated patches initialize both
+// irradiance histories and statistics, so old light cannot survive a moving door.
+[numthreads(64, 1, 1)]
+void InvalidateHistory(uint3 thread : SV_DispatchThreadID)
+{
+    uint index = thread.x + thread.y * 16384;
+    if (index < _HistoryRingCount) _RingConfigBuffer[index] = 0;
+    if (index >= _HistoryCellCount) return;
+    _CellPatchIndices[index] = 0xffffffff;
+    _CellAllocationMarks[index] = 0;
+}
 uint _StereoEyeIndex;
 uint _VolumeSpatialResolution;
 float _VolumeVoxelMinSize;
@@ -165,41 +180,8 @@ void Allocate(uint2 lowResPixelPos)
             uint patchUpdateCount = 0;
             SphericalHarmonics::RGBL1 irradianceSeed = (SphericalHarmonics::RGBL1)0;
 
-            if (_FrameIdx != 0)
-            {
-                const float2 threadUvPos = PixelPosToUvPos(fullResPixelPos, rcpFullResScreenSize);
-                float2 reprojectedThreadUvPos = threadUvPos - _CurrentFullResScreenMotionVectors[COORD_TEXTURE2D_X(fullResPixelPos)];
-                if (all(VECTOR_LOGIC_AND(0.0f < reprojectedThreadUvPos, reprojectedThreadUvPos < 1.0f)))
-                {
-                    const uint2 reprojectedThreadPixelPos = reprojectedThreadUvPos * fullResScreenSize;
-                    const uint2 seedLowResPixelPos = reprojectedThreadPixelPos / lowResScreenScaling;
-                    const float seedNdcDepth = _PreviousLowResScreenNdcDepths[COORD_TEXTURE2D_X(seedLowResPixelPos)];
+            // Newly visible patches are estimated from current geometry and emitters.
 
-                    if (seedNdcDepth != invalidNdcDepth)
-                    {
-                        const float2 seedFullResUvPos = PixelPosToUvPos(seedLowResPixelPos * lowResScreenScaling, rcpFullResScreenSize);
-                        const float3 seedWorldPosition = ComputeWorldSpacePosition(seedFullResUvPos, seedNdcDepth, _PreviousClipToWorldTransforms[unity_StereoEyeIndex]);
-                        const float voxelSize = PatchUtil::GetVoxelSize(_VolumeVoxelMinSize, patchPosResolution.cascadeIdx);
-                        const float patchPlaneToSeedPositionDistance = dot(sourceWorldFlatNormal, seedWorldPosition - sourceWorldPosition);
-                        if (patchPlaneToSeedPositionDistance < voxelSize)
-                        {
-                            irradianceSeed = IrradianceCompression::LoadAndDecompress(
-                                _PreviousLowResScreenIrradiancesL0,
-                                _PreviousLowResScreenIrradiancesL10,
-                                _PreviousLowResScreenIrradiancesL11,
-                                _PreviousLowResScreenIrradiancesL12,
-                                seedLowResPixelPos);
-
-                            if (PatchUtil::IsValid(irradianceSeed))
-                            {
-                                // Screen irradiances are pre-exposed, patch irradiances are not.
-                                SphericalHarmonics::MulMut(irradianceSeed, GetInvPreExposureMultiplier(_ExposureMultiplier));
-                                patchUpdateCount = PatchUtil::updateMax / 2;
-                            }
-                        }
-                    }
-                }
-            }
 
             _PatchIrradiances0[resolutionResult.patchIdx] = irradianceSeed;
             _PatchIrradiances1[resolutionResult.patchIdx] = irradianceSeed;
@@ -222,3 +204,4 @@ void AllocateSinglePassStereoInstancing(uint2 lowResPixelPos : SV_DispatchThread
     UNITY_XR_ASSIGN_VIEW_INDEX(_StereoEyeIndex);
     Allocate(lowResPixelPos);
 }
+

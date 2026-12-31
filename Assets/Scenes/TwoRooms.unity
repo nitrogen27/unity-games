@@ -3587,7 +3587,6 @@ MonoBehaviour:
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::HelloWorldRoom.TwoRoomsLightingMode
   lighting: {fileID: 278965869}
-  windowSill: {fileID: 397981031}
   hardwareRenderer: {fileID: 11400000, guid: f288ae1f4751b564a96ac7587541f7a2, type: 2}
 --- !u!114 &1829389376
 MonoBehaviour:
@@ -3625,7 +3624,7 @@ MonoBehaviour:
   m_VolumeTrigger: {fileID: 0}
   m_VolumeFrameworkUpdateModeOption: 2
   m_RenderPostProcessing: 1
-  m_Antialiasing: 3
+  m_Antialiasing: 2
   m_AntialiasingQuality: 2
   m_StopNaN: 0
   m_Dithering: 1
@@ -7103,3 +7102,4 @@ SceneRoots:
   - {fileID: 2140000030}
   - {fileID: 2140000074}
   - {fileID: 1021850195}
+

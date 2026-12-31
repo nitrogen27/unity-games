@@ -51,7 +51,7 @@ namespace WolfMini.Level
         private static readonly float[] SlopedRailingBarHeights = { 0.34f, 0.56f, 0.78f };
 
         private const int LampLightingMask = ~0;
-        private const float PrimaryShadowStrength = 0.64f;
+        private const float PrimaryShadowStrength = 1f;
         // Environment reflection probes: local receiver renderers keep floor
         // and ceiling bounds small enough for Unity to bind nearby box-projected
         // probes. Probe boxes hug the room interior — a box that pokes through
@@ -262,10 +262,10 @@ namespace WolfMini.Level
             // Trilight split follows the reference frame: bright floor (sky
             // term), luminous cobalt walls (equator term) and a near-black
             // ceiling (ground term) that only the lamp pools light up.
-            RenderSettings.ambientSkyColor = new Color(0.440f, 0.395f, 0.325f);
-            RenderSettings.ambientEquatorColor = new Color(0.340f, 0.335f, 0.350f);
-            RenderSettings.ambientGroundColor = new Color(0.095f, 0.090f, 0.090f);
-            RenderSettings.ambientIntensity = 0.98f;
+            RenderSettings.ambientSkyColor = Color.black;
+            RenderSettings.ambientEquatorColor = Color.black;
+            RenderSettings.ambientGroundColor = Color.black;
+            RenderSettings.ambientIntensity = 0f;
             RenderSettings.reflectionIntensity = 1.0f;
             RenderSettings.reflectionBounces = 1;
             // Indoors there is no sky: surfaces outside every probe volume must
@@ -3135,10 +3135,10 @@ namespace WolfMini.Level
             bulbRenderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.BlendProbes;
             DestroySafely(bulb.GetComponent<Collider>());
 
-            AddCeilingSpill(parent, name, basePosition, ceilingY, warm);
+
             if (!InHall(basePosition))
             {
-                AddLampSurfaceReflections(parent, name, basePosition, ceilingY, warm);
+
             }
 
             if (!withLight)
@@ -3149,116 +3149,11 @@ namespace WolfMini.Level
             AddLampLightRig(parent, name, basePosition, ceilingY, warm);
         }
 
-        private void AddCeilingSpill(Transform parent, string name, Vector3 basePosition, float ceilingY, bool warm)
-        {
-            Material material = warm ? materialLibrary.CeilingSpillWarmMaterial : materialLibrary.CeilingSpillCoolMaterial;
-            if (material == null)
-            {
-                return;
-            }
 
-            GameObject spill = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            spill.name = $"{name} ceiling spill {basePosition.x:0},{basePosition.z:0}";
-            spill.transform.SetParent(parent, true);
-            spill.transform.position = new Vector3(basePosition.x, ceilingY - 0.02f, basePosition.z);
-            spill.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-            float diameter = (warm ? 4.4f : 3.8f) * WorldScale;
-            spill.transform.localScale = new Vector3(diameter, diameter, 1f);
 
-            Renderer renderer = spill.GetComponent<Renderer>();
-            renderer.sharedMaterial = material;
-            renderer.receiveShadows = false;
-            renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-            renderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            BoostOverlay(
-                renderer,
-                warm ? new Color(1f, 0.82f, 0.58f, 0.38f) : new Color(0.82f, 0.90f, 1f, 0.34f),
-                warm ? new Color(0.42f, 0.30f, 0.16f, 1f) : new Color(0.18f, 0.24f, 0.34f, 1f));
-            DestroySafely(spill.GetComponent<Collider>());
-        }
 
-        private void AddLampSurfaceReflections(Transform parent, string name, Vector3 basePosition, float ceilingY, bool warm)
-        {
-            Vector3 anchor = new Vector3(basePosition.x, ceilingY - 0.22f * WorldScale, basePosition.z);
-            Material floorMaterial = warm ? materialLibrary.LampFloorReflectionWarmMaterial : materialLibrary.LampFloorReflectionCoolMaterial;
-            Material wallMaterial = warm ? materialLibrary.LampWallReflectionWarmMaterial : materialLibrary.LampWallReflectionCoolMaterial;
-            string suffix = $"{basePosition.x:0},{basePosition.z:0}";
 
-            if (TryFindSceneSurface(anchor, Vector3.down, 24f * WorldScale, SurfaceTarget.Floor, out RaycastHit floorHit))
-            {
-                float floorWidth = (warm ? 3.8f : 3.3f) * WorldScale;
-                float floorHeight = (warm ? 3.0f : 2.6f) * WorldScale;
-                Renderer floorPool = CreateBoundedFloorReflectionQuad(
-                    parent,
-                    $"{name} floor reflection {suffix}",
-                    floorHit.point + floorHit.normal * 0.026f,
-                    floorHit.normal,
-                    floorMaterial,
-                    floorWidth,
-                    floorHeight);
-                BoostOverlay(
-                    floorPool,
-                    warm ? new Color(1f, 0.87f, 0.68f, 0.48f) : new Color(0.82f, 0.90f, 1f, 0.42f),
-                    warm ? new Color(0.20f, 0.13f, 0.05f, 1f) : new Color(0.07f, 0.11f, 0.16f, 1f));
-            }
 
-            Vector3 wallOrigin = anchor - Vector3.up * 0.34f * WorldScale;
-            Vector3[] directions = { Vector3.forward, Vector3.back, Vector3.left, Vector3.right };
-            float maxDistance = (warm ? 7.2f : 6.4f) * WorldScale;
-            float wallWidth = (warm ? 4.2f : 3.6f) * WorldScale;
-            float wallHeight = (warm ? 2.0f : 1.8f) * WorldScale;
-            for (int i = 0; i < directions.Length; i++)
-            {
-                if (TryFindSceneSurface(wallOrigin, directions[i], maxDistance, SurfaceTarget.Wall, out RaycastHit wallHit))
-                {
-                    Renderer wallWash = CreateSurfaceReflectionQuad(
-                        parent,
-                        $"{name} wall reflection {suffix}",
-                        wallHit.point + wallHit.normal * 0.024f,
-                        wallHit.normal,
-                        Vector3.up,
-                        wallMaterial,
-                        wallWidth,
-                        wallHeight);
-                    BoostOverlay(
-                        wallWash,
-                        warm ? new Color(1f, 0.85f, 0.66f, 0.28f) : new Color(0.80f, 0.89f, 1f, 0.24f),
-                        warm ? new Color(0.08f, 0.052f, 0.022f, 1f) : new Color(0.026f, 0.050f, 0.078f, 1f));
-                }
-            }
-        }
-
-        private void AddGalleryAccents(Transform parent, FloorOpeningSpec opening, Color warm)
-        {
-            Rect rect = opening.opening;
-            // Skim the stairs and the gallery from the side corridor.
-            Vector3 gallery = new Vector3(rect.center.x, (opening.topY + opening.bottomY) * 0.5f, rect.yMin);
-            CreatePointLight(parent, "Gallery blue spill",
-                gallery + new Vector3(rect.width * 0.27f, 1.45f, -0.84f * Cell),
-                new Color(0.16f, 0.55f, 1f), 3.35f, 2.55f * Cell, LightShadows.None);
-            CreatePointLight(parent, "Stair blue spill",
-                gallery + new Vector3(-rect.width * 0.47f, 1.8f, -0.54f * Cell),
-                new Color(0.22f, 0.57f, 1f), 3.7f, 2.9f * Cell, LightShadows.None);
-            Light rake = CreateSpotLight(parent, "Gallery rail shadows",
-                gallery + new Vector3(rect.width * 0.32f, 2.45f, 1.3f * Cell),
-                new Vector3(1f, -0.38f, -0.50f), warm, 8f, 3.8f * Cell, 105f, LightShadows.Soft);
-            rake.shadowStrength = 0.93f;
-            rake.shadowBias = 0.012f;
-            rake.shadowNormalBias = 0.12f;
-            CreateSpotLight(parent, "Stair tread wash",
-                gallery + new Vector3(-rect.width * 0.70f, 2.45f, 0.5f * Cell),
-                new Vector3(0.20f, -1f, 0f), warm, 10f, 2.7f * Cell, 86f, LightShadows.None);
-            CreatePointLight(parent, "Gallery reflected light",
-                gallery + new Vector3(-rect.width * 0.12f, 2f, -0.65f * Cell),
-                new Color(0.22f, 0.48f, 0.84f), 1.05f, 2.55f * Cell, LightShadows.None);
-
-            // A broad reflected pool on the far half of the floor makes the
-            // bottom landing legible behind the middle storey's guard rail.
-            CreatePointLight(parent, "Atrium floor bounce",
-                new Vector3(rect.center.x - 1.6f * Cell, opening.bottomY + 2.2f, rect.center.y + 0.3f * Cell),
-                warm, 2.8f, 2.65f * Cell, LightShadows.None);
-        }
 
         private void BuildFloorOpeningLighting(Transform parent)
         {
@@ -3294,52 +3189,8 @@ namespace WolfMini.Level
                 {
                     warm = new Color(1f, 0.59f, 0.26f);
                     cool = new Color(0.32f, 0.55f, 0.92f);
-                    AddGalleryAccents(group.transform, opening, warm);
+
                 }
-
-                Renderer atriumPool = CreateBoundedFloorReflectionQuad(
-                    group.transform,
-                    $"atrium floor reflection {index:00}",
-                    new Vector3(center.x, opening.bottomY + 0.028f, center.z),
-                    Vector3.up,
-                    materialLibrary.LampFloorReflectionWarmMaterial,
-                    width,
-                    depth);
-                BoostOverlay(
-                    atriumPool,
-                    new Color(1f, 0.90f, 0.76f, 0.44f),
-                    new Color(0.14f, 0.09f, 0.036f, 1f));
-
-                Light lower = CreatePointLight(
-                    group.transform,
-                    $"atrium lower fill {index:00}",
-                    new Vector3(center.x, opening.bottomY + 1.25f * WorldScale, center.z),
-                    warm,
-                    cinematic ? 0.56f : 0.82f,
-                    radius,
-                    LightShadows.Soft);
-                lower.shadowStrength = 0.24f;
-                lower.shadowResolution = UnityEngine.Rendering.LightShadowResolution.Medium;
-
-                CreatePointLight(
-                    group.transform,
-                    $"atrium vertical glow {index:00}",
-                    new Vector3(center.x, Mathf.Lerp(opening.bottomY, opening.topY, 0.52f), center.z),
-                    cinematic ? cool : Color.Lerp(warm, cool, 0.35f),
-                    0.38f,
-                    radius * 0.82f,
-                    LightShadows.None);
-
-                Light upper = CreatePointLight(
-                    group.transform,
-                    $"atrium upper fill {index:00}",
-                    new Vector3(center.x, opening.topY + 1.35f * WorldScale, center.z),
-                    cool,
-                    cinematic ? 0.42f : 0.68f,
-                    radius * 0.68f,
-                    LightShadows.Soft);
-                upper.shadowStrength = 0.16f;
-                upper.shadowResolution = UnityEngine.Rendering.LightShadowResolution.Medium;
 
                 BuildAtriumCeilingDownlights(group.transform, opening);
                 BuildAtriumWallSconces(group.transform, opening);
@@ -3440,65 +3291,20 @@ namespace WolfMini.Level
 
                 Vector2 landingCenter = core.LocalToWorld(landingRun, centerLateral);
                 Color softWarm = Color.Lerp(WolfLevelContent.WarmLampColor, WolfLevelContent.CoolLampColor, 0.28f);
-                CreatePointLight(
-                    coreGroup.transform,
-                    $"{core.id} lower landing fill",
-                    new Vector3(landingCenter.x, core.lowerLandingY + 0.92f, landingCenter.y),
-                    softWarm,
-                    0.68f,
-                    4.8f * WorldScale,
-                    LightShadows.None);
-                CreatePointLight(
-                    coreGroup.transform,
-                    $"{core.id} upper landing fill",
-                    new Vector3(landingCenter.x, core.upperLandingY + 0.92f, landingCenter.y),
-                    softWarm,
-                    0.68f,
-                    4.8f * WorldScale,
-                    LightShadows.None);
+
+
 
                 Vector2 vestibuleCenter = core.LocalToWorld(-0.75f, centerLateral);
                 foreach (float floorY in new[] { core.bottomY, core.middleY, core.topY })
                 {
-                    CreatePointLight(
-                        coreGroup.transform,
-                        $"{core.id} vestibule fill {floorY:0.0}",
-                        new Vector3(vestibuleCenter.x, floorY + 1.42f, vestibuleCenter.y),
-                        softWarm,
-                        0.52f,
-                        4.0f * WorldScale,
-                        LightShadows.None);
 
-                    AddBrightStairCeilingWash(
-                        coreGroup.transform,
-                        $"{core.id} vestibule {floorY:0.0}",
-                        vestibuleCenter,
-                        floorY,
-                        CeilingYAt(new Vector3(vestibuleCenter.x, floorY + 0.01f, vestibuleCenter.y)),
-                        3.2f);
+
+
                 }
 
-                AddBrightStairCeilingWash(
-                    coreGroup.transform,
-                    $"{core.id} bottom flight",
-                    landingCenter,
-                    core.bottomY,
-                    core.lowerLandingY - core.landingSlabThickness,
-                    3.2f);
-                AddBrightStairCeilingWash(
-                    coreGroup.transform,
-                    $"{core.id} lower stack",
-                    landingCenter,
-                    core.lowerLandingY,
-                    core.upperLandingY - core.landingSlabThickness,
-                    3.2f);
-                AddBrightStairCeilingWash(
-                    coreGroup.transform,
-                    $"{core.id} upper stack",
-                    landingCenter,
-                    core.upperLandingY,
-                    core.enclosureTopY,
-                    3.2f);
+
+
+
             }
         }
 
@@ -3558,28 +3364,9 @@ namespace WolfMini.Level
             foreach (float floorY in storeys)
             {
                 float ceilingY = floorY + WolfMiniConstants.WallHeight;
-                AddBrightStairCeilingWash(
-                    group.transform,
-                    $"guarded stair A {floorY:0.0}",
-                    ceilingA,
-                    floorY,
-                    ceilingY,
-                    4.2f);
-                AddBrightStairCeilingWash(
-                    group.transform,
-                    $"guarded stair B {floorY:0.0}",
-                    ceilingB,
-                    floorY,
-                    ceilingY,
-                    4.2f);
-                CreatePointLight(
-                    group.transform,
-                    $"guarded stair room fill {floorY:0.0}",
-                    new Vector3(bounds.center.x, floorY + 1.55f, bounds.center.y),
-                    roomFillColor,
-                    4.0f,
-                    5.2f * WorldScale,
-                    LightShadows.None);
+
+
+
             }
 
             foreach (StairwellSpec stairwell in guarded)
@@ -3677,19 +3464,8 @@ namespace WolfMini.Level
                 false);
             TintEmissiveRenderer(lens.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.18f);
 
-            Renderer spill = CreateSurfaceReflectionQuad(
-                parent,
-                $"Classic stair downlight ceiling spill {suffix}",
-                new Vector3(at.x, ceilingY - 0.018f, at.y),
-                Vector3.down,
-                Vector3.forward,
-                materialLibrary.CeilingSpillWarmMaterial,
-                2.25f * WorldScale,
-                2.25f * WorldScale);
-            BoostOverlay(
-                spill,
-                new Color(1f, 0.82f, 0.58f, 0.28f),
-                new Color(0.18f, 0.09f, 0.026f, 1f));
+
+
 
             if (TryFindSceneSurface(
                 new Vector3(at.x, ceilingY - 0.35f, at.y),
@@ -3698,18 +3474,8 @@ namespace WolfMini.Level
                 SurfaceTarget.Floor,
                 out RaycastHit floorHit))
             {
-                Renderer pool = CreateBoundedFloorReflectionQuad(
-                    parent,
-                    $"Classic stair downlight floor reflection {suffix}",
-                    floorHit.point + floorHit.normal * 0.026f,
-                    floorHit.normal,
-                    materialLibrary.LampFloorReflectionWarmMaterial,
-                    1.45f * WorldScale,
-                    2.25f * WorldScale);
-                BoostOverlay(
-                    pool,
-                    new Color(1f, 0.78f, 0.46f, 0.42f),
-                    new Color(0.17f, 0.078f, 0.020f, 1f));
+
+
             }
 
             CreateSpotLight(
@@ -3721,64 +3487,11 @@ namespace WolfMini.Level
                 2.85f,
                 5.2f * WorldScale,
                 70f,
-                LightShadows.None);
-            CreatePointLight(
-                parent,
-                $"Classic stair downlight bounce {suffix}",
-                new Vector3(at.x, ceilingY - 0.20f * WorldScale, at.y),
-                WolfLevelContent.WarmLampColor,
-                0.28f,
-                4.0f * WorldScale,
-                LightShadows.None);
+                LightShadows.Soft);
+
         }
 
-        private void AddBrightStairCeilingWash(
-            Transform parent,
-            string label,
-            Vector2 at,
-            float floorY,
-            float ceilingY,
-            float overlaySize)
-        {
-            float span = Mathf.Max(1.2f, ceilingY - floorY);
-            float upwardSourceY = Mathf.Min(ceilingY - 0.45f, floorY + 0.42f);
-            float omniY = Mathf.Lerp(floorY, ceilingY, 0.66f);
-            float range = Mathf.Max(5.2f, span + 1.0f);
-            Color brightWarm = Color.Lerp(WolfLevelContent.WarmLampColor, Color.white, 0.34f);
 
-            Renderer wash = CreateSurfaceReflectionQuad(
-                parent,
-                $"Bright stair ceiling wash {label}",
-                new Vector3(at.x, ceilingY - 0.018f, at.y),
-                Vector3.down,
-                Vector3.forward,
-                materialLibrary.CeilingSpillWarmMaterial,
-                overlaySize,
-                overlaySize);
-            BoostOverlay(
-                wash,
-                new Color(1f, 0.88f, 0.68f, 0.16f),
-                new Color(0.075f, 0.040f, 0.013f, 1f));
-
-            CreatePointLight(
-                parent,
-                $"Bright stair omni {label}",
-                new Vector3(at.x, omniY, at.y),
-                brightWarm,
-                5.0f,
-                range,
-                LightShadows.None);
-            CreateSpotLight(
-                parent,
-                $"Bright stair ceiling uplight {label}",
-                new Vector3(at.x, upwardSourceY, at.y),
-                Vector3.up,
-                brightWarm,
-                9.0f,
-                range,
-                88f,
-                LightShadows.None);
-        }
 
         private static Vector3 ToHorizontalVector3(Vector2 value)
         {
@@ -4045,34 +3758,13 @@ namespace WolfMini.Level
                 TintEmissiveRenderer(lens.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.05f);
             }
 
-            Renderer spill = CreateSurfaceReflectionQuad(
-                parent,
-                $"Corridor downlight ceiling spill {suffix}",
-                new Vector3(at.x, ceilingY - 0.018f, at.y),
-                Vector3.down,
-                Vector3.forward,
-                materialLibrary.CeilingSpillWarmMaterial,
-                1.25f * WorldScale,
-                1.25f * WorldScale);
-            BoostOverlay(
-                spill,
-                new Color(1f, 0.78f, 0.48f, 0.18f),
-                new Color(0.10f, 0.050f, 0.014f, 1f));
+
+
 
             if (TryFindSceneSurface(new Vector3(at.x, ceilingY - 0.4f, at.y), Vector3.down, 12f * WorldScale, SurfaceTarget.Floor, out RaycastHit floorHit))
             {
-                Renderer pool = CreateBoundedFloorReflectionQuad(
-                    parent,
-                    $"Corridor downlight floor reflection {suffix}",
-                    floorHit.point + floorHit.normal * 0.026f,
-                    floorHit.normal,
-                    materialLibrary.LampFloorReflectionWarmMaterial,
-                    1.20f * WorldScale,
-                    1.85f * WorldScale);
-                BoostOverlay(
-                    pool,
-                    new Color(1f, 0.76f, 0.43f, 0.38f),
-                    new Color(0.16f, 0.072f, 0.018f, 1f));
+
+
             }
 
             CreateSpotLight(
@@ -4084,15 +3776,8 @@ namespace WolfMini.Level
                 createFixture ? 2.55f : 2.0f,
                 4.8f * WorldScale,
                 72f,
-                LightShadows.None);
-            CreatePointLight(
-                parent,
-                $"Corridor downlight bounce {suffix}",
-                new Vector3(at.x, ceilingY - 0.20f * WorldScale, at.y),
-                corridorLightColor,
-                createFixture ? 0.36f : 0.62f,
-                5.8f * WorldScale,
-                LightShadows.None);
+                LightShadows.Soft);
+
         }
 
         private void AddAtriumDownlight(Transform parent, Vector2 at, float ceilingY)
@@ -4119,34 +3804,13 @@ namespace WolfMini.Level
                 false);
             TintEmissiveRenderer(lens.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, 1.15f);
 
-            Renderer spill = CreateSurfaceReflectionQuad(
-                parent,
-                $"Atrium downlight ceiling spill {suffix}",
-                new Vector3(at.x, ceilingY - 0.018f, at.y),
-                Vector3.down,
-                Vector3.forward,
-                materialLibrary.CeilingSpillWarmMaterial,
-                1.45f * WorldScale,
-                1.45f * WorldScale);
-            BoostOverlay(
-                spill,
-                new Color(1f, 0.78f, 0.48f, 0.20f),
-                new Color(0.12f, 0.064f, 0.020f, 1f));
+
+
 
             if (TryFindSceneSurface(new Vector3(at.x, ceilingY - 0.4f, at.y), Vector3.down, 24f * WorldScale, SurfaceTarget.Floor, out RaycastHit floorHit))
             {
-                Renderer pool = CreateBoundedFloorReflectionQuad(
-                    parent,
-                    $"Atrium downlight floor reflection {suffix}",
-                    floorHit.point + floorHit.normal * 0.026f,
-                    floorHit.normal,
-                    materialLibrary.LampFloorReflectionWarmMaterial,
-                    1.45f * WorldScale,
-                    2.60f * WorldScale);
-                BoostOverlay(
-                    pool,
-                    new Color(1f, 0.76f, 0.44f, 0.43f),
-                    new Color(0.18f, 0.082f, 0.020f, 1f));
+
+
             }
 
             CreateSpotLight(
@@ -4158,15 +3822,8 @@ namespace WolfMini.Level
                 3.15f,
                 4.2f * WorldScale,
                 66f,
-                LightShadows.None);
-            CreatePointLight(
-                parent,
-                $"Atrium downlight soft fill {suffix}",
-                new Vector3(at.x, ceilingY - 0.22f * WorldScale, at.y),
-                WolfLevelContent.WarmLampColor,
-                0.16f,
-                2.8f * WorldScale,
-                LightShadows.None);
+                LightShadows.Soft);
+
         }
 
         /// <summary>
@@ -4240,59 +3897,15 @@ namespace WolfMini.Level
             TintEmissiveRenderer(lampGlow.GetComponent<Renderer>(), WolfLevelContent.WarmLampColor, amber ? 3.6f : 1.05f);
 
             Material wash = materialLibrary.LampWallReflectionWarmMaterial;
-            Renderer up = CreateSurfaceReflectionQuad(
-                parent,
-                $"{fixturePrefix} wall reflection up {suffix}",
-                At(0.02f, glowY + 0.72f),
-                normal,
-                Vector3.up,
-                wash,
-                1.45f,
-                1.55f);
-            BoostOverlay(
-                up,
-                directional
-                    ? new Color(1f, 0.70f, 0.36f, 0.12f)
-                    : new Color(1f, 0.70f, 0.36f, 0.31f),
-                directional
-                    ? new Color(0.040f, 0.018f, 0.004f, 1f)
-                    : new Color(0.135f, 0.060f, 0.013f, 1f));
-            Renderer down = CreateSurfaceReflectionQuad(
-                parent,
-                $"{fixturePrefix} wall reflection down {suffix}",
-                At(0.02f, glowY - 0.64f),
-                normal,
-                Vector3.up,
-                wash,
-                1.20f,
-                1.10f);
-            BoostOverlay(
-                down,
-                directional
-                    ? new Color(1f, 0.68f, 0.34f, 0.09f)
-                    : new Color(1f, 0.68f, 0.34f, 0.25f),
-                directional
-                    ? new Color(0.028f, 0.012f, 0.003f, 1f)
-                    : new Color(0.090f, 0.040f, 0.009f, 1f));
+
+
+
+
 
             if (TryFindSceneSurface(At(0.34f, glowY - 0.45f), Vector3.down, 8f * WorldScale, SurfaceTarget.Floor, out RaycastHit floorHit))
             {
-                Renderer pool = CreateBoundedFloorReflectionQuad(
-                    parent,
-                    $"{fixturePrefix} floor reflection {suffix}",
-                    floorHit.point + floorHit.normal * 0.027f,
-                    floorHit.normal,
-                    materialLibrary.LampFloorReflectionWarmMaterial,
-                    1.90f,
-                    3.00f);
-                BoostOverlay(
-                    pool,
-                    directional
-                        ? new Color(1f, 0.74f, 0.40f, 0.15f)
-                        : new Color(1f, 0.74f, 0.40f, 0.42f),
-                    directional
-                        ? new Color(0.050f, 0.022f, 0.005f, 1f)
-                        : new Color(0.17f, 0.076f, 0.018f, 1f));
+
+
             }
 
             if (directional)
@@ -4307,15 +3920,8 @@ namespace WolfMini.Level
                     4.5f,
                     4.2f * WorldScale,
                     112f,
-                    LightShadows.None);
-                CreatePointLight(
-                    parent,
-                    $"{fixturePrefix} bounce {suffix}",
-                    lightPosition,
-                    WolfLevelContent.WarmLampColor,
-                    0.70f,
-                    2.8f * WorldScale,
-                    LightShadows.None);
+                    LightShadows.Soft);
+
             }
             else
             {
@@ -4326,7 +3932,7 @@ namespace WolfMini.Level
                     amber ? new Color(1f, 0.48f, 0.14f) : WolfLevelContent.WarmLampColor,
                     amber ? 5.8f : 1.28f,
                     (amber ? 2.25f : 3.0f) * WorldScale,
-                    LightShadows.None);
+                    LightShadows.Soft);
             }
         }
 
@@ -4388,18 +3994,8 @@ namespace WolfMini.Level
             Vector3 probeStart = wallPoint + normal * 0.30f;
             if (TryFindSceneSurface(probeStart, Vector3.down, 4f * WorldScale, SurfaceTarget.Floor, out RaycastHit floorHit))
             {
-                Renderer pool = CreateBoundedFloorReflectionQuad(
-                    parent,
-                    $"Atrium niche floor reflection {suffix}",
-                    floorHit.point + floorHit.normal * 0.024f,
-                    floorHit.normal,
-                    materialLibrary.LampFloorReflectionWarmMaterial,
-                    1.15f,
-                    1.80f);
-                BoostOverlay(
-                    pool,
-                    new Color(1f, 0.72f, 0.36f, 0.34f),
-                    new Color(0.11f, 0.048f, 0.011f, 1f));
+
+
             }
         }
 
@@ -4537,40 +4133,7 @@ namespace WolfMini.Level
             return false;
         }
 
-        private Renderer CreateBoundedFloorReflectionQuad(
-            Transform parent,
-            string name,
-            Vector3 position,
-            Vector3 normal,
-            Material material,
-            float width,
-            float height)
-        {
-            Vector3 safeNormal = normal.sqrMagnitude > 0.001f ? normal.normalized : Vector3.up;
-            Vector3 xAxis = Vector3.ProjectOnPlane(Vector3.right, safeNormal);
-            if (xAxis.sqrMagnitude < 0.001f)
-            {
-                xAxis = Vector3.ProjectOnPlane(Vector3.forward, safeNormal);
-            }
 
-            xAxis.Normalize();
-            Vector3 zAxis = Vector3.Cross(safeNormal, xAxis).normalized;
-            float positiveX = FindReflectionBoundaryExtent(position, safeNormal, xAxis, width * 0.5f);
-            float negativeX = FindReflectionBoundaryExtent(position, safeNormal, -xAxis, width * 0.5f);
-            float positiveZ = FindReflectionBoundaryExtent(position, safeNormal, zAxis, height * 0.5f);
-            float negativeZ = FindReflectionBoundaryExtent(position, safeNormal, -zAxis, height * 0.5f);
-            float isolatedWidth = positiveX + negativeX;
-            float isolatedHeight = positiveZ + negativeZ;
-            if (isolatedWidth < MinimumReflectionSize || isolatedHeight < MinimumReflectionSize)
-            {
-                return null;
-            }
-
-            Vector3 isolatedCenter = position +
-                xAxis * ((positiveX - negativeX) * 0.5f) +
-                zAxis * ((positiveZ - negativeZ) * 0.5f);
-            return CreateSurfaceReflectionQuad(parent, name, isolatedCenter, safeNormal, zAxis, material, isolatedWidth, isolatedHeight);
-        }
 
         private float FindReflectionBoundaryExtent(Vector3 center, Vector3 normal, Vector3 direction, float requestedExtent)
         {
@@ -4632,47 +4195,7 @@ namespace WolfMini.Level
                 objectName.Contains("spill", System.StringComparison.OrdinalIgnoreCase);
         }
 
-        private Renderer CreateSurfaceReflectionQuad(
-            Transform parent,
-            string name,
-            Vector3 position,
-            Vector3 normal,
-            Vector3 localUpAxis,
-            Material material,
-            float width,
-            float height)
-        {
-            if (material == null)
-            {
-                return null;
-            }
 
-            GameObject reflection = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            reflection.name = name;
-            reflection.transform.SetParent(parent, true);
-            reflection.transform.position = position;
-            Vector3 safeNormal = normal.sqrMagnitude > 0.001f ? normal.normalized : Vector3.forward;
-            Vector3 safeUp = Vector3.ProjectOnPlane(localUpAxis, safeNormal);
-            if (safeUp.sqrMagnitude < 0.001f)
-            {
-                safeUp = Vector3.ProjectOnPlane(Vector3.up, safeNormal);
-            }
-            if (safeUp.sqrMagnitude < 0.001f)
-            {
-                safeUp = Vector3.right;
-            }
-
-            reflection.transform.rotation = Quaternion.LookRotation(safeNormal, safeUp.normalized);
-            reflection.transform.localScale = new Vector3(width, height, 1f);
-            Renderer renderer = reflection.GetComponent<Renderer>();
-            renderer.sharedMaterial = material;
-            renderer.receiveShadows = false;
-            renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-            renderer.lightProbeUsage = UnityEngine.Rendering.LightProbeUsage.Off;
-            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            DestroySafely(reflection.GetComponent<Collider>());
-            return renderer;
-        }
 
         // Per-renderer boost over the shared overlay materials: the polished
         // reference needs far hotter light pools and washes than the authored
@@ -4707,11 +4230,9 @@ namespace WolfMini.Level
 
         private void AddLampLightRig(Transform parent, string name, Vector3 basePosition, float ceilingY, bool warm)
         {
-            // A coincident unshadowed component approximates first-bounce light
-            // from the visible bulb without introducing a sourceless fill.
+            // One analytic source represents the physical fixture. GI supplies its bounce.
             bool gallery = InHall(basePosition);
             float primaryIntensity = gallery ? 0.78f : warm ? 2.35f : 2.05f;
-            float bounceIntensity = gallery ? 0.15f : warm ? 0.48f : 0.42f;
             Color color = warm
                 ? WolfLevelContent.WarmLampColor
                 : Color.Lerp(WolfLevelContent.CoolLampColor, WolfLevelContent.WarmLampColor, 0.62f);
@@ -4735,14 +4256,7 @@ namespace WolfMini.Level
             primary.shadowNearPlane = 0.12f;
             primary.shadowResolution = UnityEngine.Rendering.LightShadowResolution.High;
 
-            CreatePointLight(
-                parent,
-                $"{name} ceiling bounce {suffix}",
-                lightPosition,
-                lightColor,
-                bounceIntensity,
-                4.4f * WorldScale,
-                LightShadows.None);
+
         }
 
         /// <summary>
@@ -4854,8 +4368,7 @@ namespace WolfMini.Level
                 lightColor = new Color(1f, 0.54f, 0.17f);
                 Vector3 lens = centerAt(bowlY - 0.25f);
                 float height = lens.y - opening.bottomY;
-                CreateSpotLight(anchor, "Chandelier down beam", lens, new Vector3(-0.22f, -1f, 0.12f),
-                    lightColor, 27f, height * 2.0f, 79f, LightShadows.None);
+
                 if (Application.isPlaying && Camera.main != null &&
                     Camera.main.TryGetComponent(out WolfCinematicPostProcess post))
                 {
@@ -4879,14 +4392,7 @@ namespace WolfMini.Level
             primary.shadowNearPlane = 0.12f;
             primary.shadowResolution = UnityEngine.Rendering.LightShadowResolution.High;
 
-            CreatePointLight(
-                anchor,
-                $"Atrium chandelier ceiling bounce {center.x:0},{center.y:0}",
-                cinematic ? centerAt(ceilingY - 1.4f) : lightPosition,
-                lightColor,
-                cinematic ? 7.5f : 1.30f,
-                cinematic ? 10f : lightRange,
-                LightShadows.None);
+
         }
 
         private static void AddDust(Transform parent, Vector3 lens, float height, Material glow)
@@ -5015,7 +4521,7 @@ namespace WolfMini.Level
             light.color = color;
             light.intensity = intensity;
             light.range = range;
-            light.bounceIntensity = 0f;
+            light.bounceIntensity = 1f;
             light.shadows = shadows;
             light.cullingMask = LampLightingMask;
             light.renderMode = LightRenderMode.ForcePixel;
@@ -5152,22 +4658,11 @@ namespace WolfMini.Level
             probe.farClipPlane = 180f * WorldScale;
             probe.cullingMask = ~0;
 
-            if (Application.isPlaying)
-            {
-                // The player loop renders the queued probe on the next frames,
-                // with proper specular convolution for glossy surfaces.
-                probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Realtime;
-                probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.ViaScripting;
-                probe.timeSlicingMode = UnityEngine.Rendering.ReflectionProbeTimeSlicingMode.NoTimeSlicing;
-                probe.RenderProbe();
-            }
-            else
-            {
-                // Edit-mode rebuilds (capture tools) have no player loop, so a
-                // queued realtime probe would stay black; render synchronously.
-                probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Custom;
-                probe.customBakedTexture = RenderProbeCubemap(name, center, resolution);
-            }
+            // A capture from the build-time door state is not valid during play.
+            probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Realtime;
+            probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.EveryFrame;
+            probe.timeSlicingMode = UnityEngine.Rendering.ReflectionProbeTimeSlicingMode.NoTimeSlicing;
+            if (Application.isPlaying) probe.RenderProbe();
         }
 
         // Camera orientation per cubemap face; the rendered face image is
@@ -5283,3 +4778,4 @@ namespace WolfMini.Level
         }
     }
 }
+

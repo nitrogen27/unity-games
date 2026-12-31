@@ -50,14 +50,8 @@ Shader "WolfMini/Two Rooms Pendant"
                     o.albedo = base;
                     o.metallic = reflector ? .59 : .84;
                     o.smoothness = (lip ? .61 : .4)+.15*grain;
-                    // Local light reflected by the inner ring and underside.
-                    // The outside of the housing is shielded by the rim.
-                    float3 l = normalize(-i.positionOS);
-                    float cosine = saturate(dot(n,l));
-                    float highlight = pow(saturate(dot(reflect(-v,n),l)),18);
-                    float3 rho = SRGBToLinear(base);
-                    float visible = 1-smoothstep(.088,.115,i.positionOS.y);
-                    o.emission = _Bulb * rho * visible * (.14*cosine+.38*highlight);
+                    // Metal receives the real lamp through the BRDF and GI.
+                    o.emission = 0;
                 }
                 o.albedo = SRGBToLinear(o.albedo);
             }
@@ -69,3 +63,4 @@ Shader "WolfMini/Two Rooms Pendant"
         UsePass "Universal Render Pipeline/Lit/MotionVectors"
     }
 }
+

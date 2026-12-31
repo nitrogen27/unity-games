@@ -344,6 +344,8 @@ namespace UnityEngine.Rendering.Universal
 
             internal SurfaceCacheWorld World => _world;
             internal uint RenderingLayerMask { get; set; }
+            internal uint SceneRevision { get; private set; }
+            private (AmbientMode, Material, Color, Color, Color, float, uint) _environment;
 
             public SurfaceCacheWorldPass(
                 RayTracingContext rtContext,
@@ -372,6 +374,13 @@ namespace UnityEngine.Rendering.Universal
                 using (var changeSet = _objectChangeSource.CollectChanges())
                 {
                     _entityChangeSource.CollectChanges(changeSet.WorldChangeSet);
+
+                    var environment = (RenderSettings.ambientMode, RenderSettings.skybox,
+                        RenderSettings.ambientSkyColor, RenderSettings.ambientEquatorColor,
+                        RenderSettings.ambientGroundColor, RenderSettings.ambientIntensity, RenderingLayerMask);
+                    if (_worldAdapter.AffectsLighting(changeSet.WorldChangeSet) || !_environment.Equals(environment))
+                        unchecked { ++SceneRevision; }
+                    _environment = environment;
 
                     try
                     {
@@ -439,6 +448,7 @@ namespace UnityEngine.Rendering.Universal
             internal RTHandle LowResNdcDepths;
             internal Matrix4x4[] PrevClipToWorldTransforms = new Matrix4x4[2];
             internal uint FrameIndex;
+            internal uint SceneRevision = uint.MaxValue;
             internal uint RenderingLayerMask;
             internal int LastUsedFrame;
 
@@ -484,6 +494,38 @@ namespace UnityEngine.Rendering.Universal
 
         class SurfaceCacheCameraPass : ScriptableRenderPass
         {
+            private class HistoryResetPassData
+            {
+                internal ComputeShader Shader;
+                internal int Kernel;
+                internal GraphicsBuffer Cells, Marks, Ring;
+            }
+
+            private void RecordHistoryReset(RenderGraph renderGraph, SurfaceCache cache)
+            {
+                using var builder = renderGraph.AddComputePass("Surface Cache Invalidate History", out HistoryResetPassData data);
+                data.Shader = _patchAllocationShader;
+                data.Kernel = _patchAllocationShader.FindKernel("InvalidateHistory");
+                data.Cells = cache.Volume.CellPatchIndices;
+                data.Marks = cache.Volume.CellAllocationMarks;
+                data.Ring = cache.RingConfig.Buffer;
+                builder.UseBuffer(renderGraph.ImportBuffer(data.Cells), AccessFlags.Write);
+                builder.UseBuffer(renderGraph.ImportBuffer(data.Marks), AccessFlags.Write);
+                builder.UseBuffer(renderGraph.ImportBuffer(data.Ring), AccessFlags.Write);
+                builder.AllowGlobalStateModification(true);
+                builder.SetRenderFunc((HistoryResetPassData pass, ComputeGraphContext context) =>
+                {
+                    var cmd = context.cmd;
+                    cmd.SetComputeBufferParam(pass.Shader, pass.Kernel, Shader.PropertyToID("_CellPatchIndices"), pass.Cells);
+                    cmd.SetComputeBufferParam(pass.Shader, pass.Kernel, Shader.PropertyToID("_CellAllocationMarks"), pass.Marks);
+                    cmd.SetComputeBufferParam(pass.Shader, pass.Kernel, Shader.PropertyToID("_RingConfigBuffer"), pass.Ring);
+                    cmd.SetComputeIntParam(pass.Shader, Shader.PropertyToID("_HistoryCellCount"), pass.Cells.count);
+                    cmd.SetComputeIntParam(pass.Shader, Shader.PropertyToID("_HistoryRingCount"), pass.Ring.count);
+                    // A 2D dispatch stays below the 65535-groups-per-axis limit.
+                    cmd.DispatchCompute(pass.Shader, pass.Kernel, 256, (pass.Cells.count + 16383) / 16384, 1);
+                });
+            }
+
             private class FlatNormalResolutionPassData
             {
                 internal ComputeShader Shader;
@@ -638,6 +680,7 @@ namespace UnityEngine.Rendering.Universal
             }
 
             private SurfaceCacheWorld _world;
+            private SurfaceCacheWorldPass _worldPass;
 
             private readonly ComputeShader _patchAllocationShader;
             private readonly ComputeShader _flatNormalResolutionShader;
@@ -668,7 +711,11 @@ namespace UnityEngine.Rendering.Universal
             internal Vector3 FocusPos { get; set; }
             internal VolumeParameterSet VolumeParams { get; set; }
             internal PerCameraState CurrentPerCameraState { get; set; }
-            internal void SetWorld(SurfaceCacheWorld world) => _world = world;
+            internal void SetWorld(SurfaceCacheWorldPass worldPass)
+            {
+                _worldPass = worldPass;
+                _world = worldPass.World;
+            }
 
             public SurfaceCacheCameraPass(
                 ComputeShader patchAllocationShader,
@@ -751,6 +798,14 @@ namespace UnityEngine.Rendering.Universal
                 var cameraInfo = ComputeCameraInfo(cameraData);
 
                 var cache = CurrentPerCameraState.Cache;
+                if (CurrentPerCameraState.SceneRevision != _worldPass.SceneRevision)
+                {
+                    // Recorded after the world update, before allocation/estimation:
+                    // no CPU readback or obsolete asynchronous result can reappear.
+                    RecordHistoryReset(renderGraph, cache);
+                    CurrentPerCameraState.SceneRevision = _worldPass.SceneRevision;
+                    CurrentPerCameraState.FrameIndex = 0;
+                }
                 cache.SetEstimationParams(VolumeParams.EstimationParams);
                 cache.SetPatchFilteringParams(VolumeParams.PatchFilteringParams);
                 cache.SetVolumeSize(VolumeParams.VolumeSize);
@@ -1427,7 +1482,7 @@ namespace UnityEngine.Rendering.Universal
                 universalRenderPipelineResources.screenResolveDenoisingShader,
                 universalRenderPipelineResources.debugShader);
 
-            _cameraPass.SetWorld(_worldPass.World);
+            _cameraPass.SetWorld(_worldPass);
 
             // The world update runs first, then the surface cache pass.
             _worldPass.renderPassEvent = RenderPassEvent.AfterRenderingPrePasses;
@@ -1569,3 +1624,4 @@ namespace UnityEngine.Rendering.Universal
 }
 
 #endif
+

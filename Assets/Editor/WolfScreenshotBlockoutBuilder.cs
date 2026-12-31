@@ -656,11 +656,6 @@ namespace HelloWorldRoom.Editor
             directionalLight.shadows = LightShadows.Soft;
             directionalLight.shadowStrength = 0.65f;
 
-            AddPointLight("Lower Warm Chandelier Fill", new Vector3(0f, 3.15f, -5.6f), new Color(1f, 0.73f, 0.36f), 2.8f, 24f);
-            AddPointLight("Upper Warm Chandelier Fill", new Vector3(0f, UpperY + 2.9f, 7f), new Color(1f, 0.72f, 0.34f), 2.2f, 21f);
-            AddPointLight("Left Wall Sconce Glow", new Vector3(-14.2f, 2.0f, -8.5f), new Color(1f, 0.58f, 0.20f), 1.25f, 10f);
-            AddPointLight("Right Wall Sconce Glow", new Vector3(14.2f, 2.0f, -8.5f), new Color(1f, 0.58f, 0.20f), 1.25f, 10f);
-            AddPointLight("Cool Door Reflection Fill", new Vector3(0f, 2.2f, -14.5f), new Color(0.18f, 0.82f, 0.86f), 0.85f, 16f);
             AddReflectionProbe("Main Hall Reflection Probe", new Vector3(0f, 2.4f, -2f), new Vector3(60f, 12f, 44f));
         }
 
@@ -683,8 +678,8 @@ namespace HelloWorldRoom.Editor
             probeObject.transform.position = position;
             ReflectionProbe probe = probeObject.AddComponent<ReflectionProbe>();
             probe.mode = ReflectionProbeMode.Realtime;
-            probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
-            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+            probe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
             probe.intensity = 1.35f;
             probe.size = size;
             probe.resolution = 256;
@@ -695,9 +690,9 @@ namespace HelloWorldRoom.Editor
         private static void ConfigureRenderSettings()
         {
             RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.38f, 0.40f, 0.44f);
-            RenderSettings.ambientEquatorColor = new Color(0.30f, 0.29f, 0.27f);
-            RenderSettings.ambientGroundColor = new Color(0.16f, 0.16f, 0.16f);
+            RenderSettings.ambientSkyColor = Color.black;
+            RenderSettings.ambientEquatorColor = Color.black;
+            RenderSettings.ambientGroundColor = Color.black;
             RenderSettings.reflectionIntensity = 1.1f;
             RenderSettings.defaultReflectionResolution = 256;
             RenderSettings.fog = true;
@@ -2018,3 +2013,4 @@ namespace HelloWorldRoom.Editor
         }
     }
 }
+

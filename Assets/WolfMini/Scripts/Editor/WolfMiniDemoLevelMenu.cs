@@ -53,7 +53,7 @@ namespace WolfMini.EditorTools
                 return;
             }
 
-            RenderSettings.ambientLight = new Color(0.42f, 0.42f, 0.42f);
+            RenderSettings.ambientLight = Color.black;
             RenderSettings.fog = false;
 
             GameObject builderObject = new GameObject("WolfMini LevelBuilder");
@@ -200,3 +200,4 @@ namespace WolfMini.EditorTools
         }
     }
 }
+

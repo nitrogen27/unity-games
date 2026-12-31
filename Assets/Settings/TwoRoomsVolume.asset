@@ -53,7 +53,7 @@ MonoBehaviour:
     m_Value: 0.84
   patchFilteringSpatialEnabled:
     m_OverrideState: 1
-    m_Value: 1
+    m_Value: 0
   patchFilteringSpatialSampleCount:
     m_OverrideState: 1
     m_Value: 8
@@ -61,14 +61,14 @@ MonoBehaviour:
     m_OverrideState: 1
     m_Value: 1.45
   patchFilteringPostTemporalEnabled:
-    m_OverrideState: 0
-    m_Value: 1
+    m_OverrideState: 1
+    m_Value: 0
   screenFilteringLookupSampleCount:
     m_OverrideState: 1
-    m_Value: 8
+    m_Value: 1
   screenFilteringDenoisingPassCount:
     m_OverrideState: 1
-    m_Value: 3
+    m_Value: 0
   volumeSize:
     m_OverrideState: 1
     m_Value: 38
@@ -354,8 +354,9 @@ MonoBehaviour:
     m_OverrideState: 0
     m_Value: 0.01
   temporalFiltering:
-    m_OverrideState: 0
+    m_OverrideState: 1
     m_Value: 0
   baseBlendFactor:
     m_OverrideState: 0
     m_Value: 0.95
+

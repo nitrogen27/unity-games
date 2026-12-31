@@ -85,7 +85,7 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 6e7bfd985a3842308bc0e892af4b1bfe, type: 3}
-  m_Name: Surface Cache GI (hardware only)
+  m_Name: Surface Cache GI (real sources)
   m_EditorClassIdentifier: Assembly-CSharp::HelloWorldRoom.HardwareSurfaceCacheGI
   m_Active: 1
   m_MaterialResolution: 64
@@ -140,3 +140,4 @@ MonoBehaviour:
     GTAOStepCount: 4
     GTAOSpatialFilter: 0
     GTAODepthSampling: 0
+

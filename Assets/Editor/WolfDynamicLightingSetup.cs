@@ -48,7 +48,7 @@ public static class WolfDynamicLightingSetup
     private const float MinimumIsolatedReflectionSize = 0.55f;
     private const float IsolatedPrimaryLightRange = 15.5f;
     private const float IsolatedChandelierPrimaryLightRange = 17.0f;
-    private const float IsolatedPrimaryShadowStrength = 0.86f;
+    private const float IsolatedPrimaryShadowStrength = 1f;
     private const float IsolatedCeilingBounceRange = 3.4f;
     private const float IsolatedCeilingScatterRange = 3.6f;
     private const float IsolatedCeilingGlowRange = 3.2f;
@@ -194,7 +194,7 @@ public static class WolfDynamicLightingSetup
                 }
             }
         }
-        int largeLocationFillCount = CreateLargeLocationBalanceFills(root.transform);
+        int largeLocationFillCount = 0;
         int openingBlueCheckpointCount = CreateOpeningBlueRoomLightingCheckpoints(root.transform);
 
         ApplyQualityLightingProfileToOpenScene();
@@ -204,7 +204,7 @@ public static class WolfDynamicLightingSetup
         AssetDatabase.SaveAssets();
         AssetDatabase.Refresh();
 
-        Debug.Log($"[WolfDynamicLightingSetup] Added {anchors.Count} target-look lamp fixtures, {realtimeLampCount} lamp ceiling-scatter rigs, {specularAccentCount} no-shadow specular accents, {largeLocationFillCount} low-light large-location balance fills, {openingBlueCheckpointCount} opening-blue-room lighting checkpoints, {openingBlueOverrideCount} opening-blue wall material/shadow overrides, hid {hiddenAuthoredFixtureMeshes} authored ceiling fixture meshes, and disabled {disabledAuthoredFixtureLights} authored lights in {ScenePath}.");
+        Debug.Log($"[WolfDynamicLightingSetup] Added {anchors.Count} fixtures and {realtimeLampCount} physical sources; auxiliary lighting is prohibited.");
     }
 
     private static void ApplyDynamicLightingAfterPlayMode(PlayModeStateChange state)
@@ -496,7 +496,7 @@ public static class WolfDynamicLightingSetup
             if (IsPlayerLight(light))
             {
                 light.lightmapBakeType = LightmapBakeType.Realtime;
-                light.shadows = LightShadows.None;
+                light.shadows = LightShadows.Soft;
                 light.renderMode = LightRenderMode.Auto;
                 light.intensity = 0.08f;
                 light.range = 5.5f;
@@ -537,12 +537,12 @@ public static class WolfDynamicLightingSetup
         string parentName = light.transform.parent != null ? light.transform.parent.name : string.Empty;
         bool isChandelier = parentName.IndexOf("chandelier", System.StringComparison.OrdinalIgnoreCase) >= 0;
 
-        if (objectName == "point bounce")
+        if (objectName == "fixture source")
         {
             light.intensity = isChandelier ? BakedChandelierPointIntensity : BakedPointIntensity;
             light.range = isChandelier ? 22f : 18f;
             light.bounceIntensity = 0.65f;
-            light.shadows = LightShadows.None;
+            light.shadows = LightShadows.Soft;
             light.shadowStrength = 0f;
             light.shadowBias = 0.028f;
             light.shadowNormalBias = 0.18f;
@@ -556,7 +556,7 @@ public static class WolfDynamicLightingSetup
             light.intensity = isChandelier ? BakedChandelierScatterIntensity : BakedCeilingScatterIntensity;
             light.range = isChandelier ? 11f : 9.5f;
             light.bounceIntensity = 0.45f;
-            light.shadows = LightShadows.None;
+            light.shadows = LightShadows.Soft;
             return;
         }
 
@@ -564,7 +564,7 @@ public static class WolfDynamicLightingSetup
         {
             light.intensity = 0.55f;
             light.bounceIntensity = 0.25f;
-            light.shadows = LightShadows.None;
+            light.shadows = LightShadows.Soft;
             return;
         }
 
@@ -572,7 +572,7 @@ public static class WolfDynamicLightingSetup
         {
             light.intensity = 0.28f;
             light.bounceIntensity = 0.20f;
-            light.shadows = LightShadows.None;
+            light.shadows = LightShadows.Soft;
             return;
         }
 
@@ -581,7 +581,7 @@ public static class WolfDynamicLightingSetup
             light.intensity = Mathf.Min(Mathf.Max(light.intensity, 0.45f), 1.20f);
             light.range = Mathf.Min(Mathf.Max(light.range, 10f), 18f);
             light.bounceIntensity = Mathf.Min(Mathf.Max(light.bounceIntensity, 0.20f), 0.65f);
-            light.shadows = LightShadows.None;
+            light.shadows = LightShadows.Soft;
         }
     }
 
@@ -597,7 +597,7 @@ public static class WolfDynamicLightingSetup
     {
         string objectName = light.gameObject.name;
         light.lightmapBakeType = LightmapBakeType.Realtime;
-        light.shadows = LightShadows.None;
+        light.shadows = LightShadows.Soft;
         light.renderMode = LightRenderMode.ForcePixel;
         light.bounceIntensity = 0f;
 
@@ -863,11 +863,11 @@ public static class WolfDynamicLightingSetup
     private static void ApplySceneLightingSettings()
     {
         RenderSettings.ambientMode = AmbientMode.Trilight;
-        RenderSettings.ambientSkyColor = new Color(0.32f, 0.30f, 0.27f);
-        RenderSettings.ambientEquatorColor = new Color(0.26f, 0.24f, 0.21f);
-        RenderSettings.ambientGroundColor = new Color(0.20f, 0.19f, 0.17f);
-        RenderSettings.ambientLight = new Color(0.24f, 0.225f, 0.20f);
-        RenderSettings.ambientIntensity = 0.68f;
+        RenderSettings.ambientSkyColor = Color.black;
+        RenderSettings.ambientEquatorColor = Color.black;
+        RenderSettings.ambientGroundColor = Color.black;
+        RenderSettings.ambientLight = Color.black;
+        RenderSettings.ambientIntensity = 0f;
         RenderSettings.reflectionIntensity = 0.34f;
         RenderSettings.reflectionBounces = 1;
         RenderSettings.defaultReflectionResolution = QualityReflectionProbeResolution;
@@ -1460,14 +1460,14 @@ public static class WolfDynamicLightingSetup
             return false;
         }
 
-        GameObject pointObject = CreateChild(rig.transform, "point bounce");
+        GameObject pointObject = CreateChild(rig.transform, "fixture source");
         pointObject.transform.localPosition = Vector3.down * 0.06f;
         Light point = pointObject.AddComponent<Light>();
         point.type = LightType.Point;
         point.color = Color.Lerp(anchor.Color, Color.white, 0.26f);
         point.intensity = anchor.BaseIntensity * (anchor.IsChandelier ? 0.60f : 0.82f);
         point.range = anchor.IsChandelier ? IsolatedChandelierPrimaryLightRange : IsolatedPrimaryLightRange;
-        point.bounceIntensity = 0.0f;
+        point.bounceIntensity = 1f;
         point.shadows = LightShadows.Soft;
         point.cullingMask = LampLightingMask;
         point.shadowStrength = IsolatedPrimaryShadowStrength;
@@ -1478,63 +1478,6 @@ public static class WolfDynamicLightingSetup
         point.renderMode = LightRenderMode.ForcePixel;
         point.lightmapBakeType = LightmapBakeType.Realtime;
 
-        GameObject ceilingBounceObject = CreateChild(rig.transform, "ceiling bounce");
-        ceilingBounceObject.transform.localPosition = Vector3.down * 0.16f;
-        Light ceilingBounce = ceilingBounceObject.AddComponent<Light>();
-        ceilingBounce.type = LightType.Point;
-        ceilingBounce.color = Color.Lerp(anchor.Color, Color.white, 0.34f);
-        ceilingBounce.intensity = anchor.BaseIntensity * (anchor.IsChandelier ? 0.170f : 0.235f);
-        ceilingBounce.range = anchor.IsChandelier ? IsolatedCeilingBounceRange + 0.5f : IsolatedCeilingBounceRange;
-        ceilingBounce.bounceIntensity = 0.0f;
-        ceilingBounce.shadows = LightShadows.None;
-        ceilingBounce.cullingMask = LampLightingMask;
-        ceilingBounce.renderMode = LightRenderMode.ForcePixel;
-        ceilingBounce.lightmapBakeType = LightmapBakeType.Realtime;
-
-        GameObject ceilingScatterObject = CreateChild(rig.transform, "ceiling scatter");
-        ceilingScatterObject.transform.localPosition = Vector3.down * 0.02f;
-        ceilingScatterObject.transform.localRotation = Quaternion.LookRotation(Vector3.down);
-        Light ceilingScatter = ceilingScatterObject.AddComponent<Light>();
-        ceilingScatter.type = LightType.Point;
-        ceilingScatter.color = Color.Lerp(anchor.Color, Color.white, 0.36f);
-        ceilingScatter.intensity = anchor.BaseIntensity * (anchor.IsChandelier ? 0.150f : 0.210f);
-        ceilingScatter.range = anchor.IsChandelier ? IsolatedCeilingScatterRange + 0.5f : IsolatedCeilingScatterRange;
-        ceilingScatter.spotAngle = 30f;
-        ceilingScatter.bounceIntensity = 0.0f;
-        ceilingScatter.shadows = LightShadows.None;
-        ceilingScatter.cullingMask = LampLightingMask;
-        ceilingScatter.renderMode = LightRenderMode.ForcePixel;
-        ceilingScatter.lightmapBakeType = LightmapBakeType.Realtime;
-
-        CreateCeilingGlowLight(rig.transform, anchor);
-        CreateCeilingLightSpill(rig.transform, anchor, warmCeilingSpillMaterial, coolCeilingSpillMaterial);
-        CreateCeilingDiffuserLights(rig.transform, anchor);
-        CreateWallScatterLights(rig.transform, anchor);
-        CreateLampSurfaceReflections(
-            rig.transform,
-            anchor,
-            warmWallReflectionMaterial,
-            coolWallReflectionMaterial);
-        if (IsLargeStoneRoomAnchor(anchor.Position))
-        {
-            CreateLargeStoneRoomFillLight(rig.transform, anchor);
-        }
-
-        if (createSpecularAccent)
-        {
-            GameObject specularObject = CreateChild(rig.transform, "specular accent");
-            specularObject.transform.localPosition = Vector3.down * (anchor.IsChandelier ? 0.20f : 0.12f);
-            Light specular = specularObject.AddComponent<Light>();
-            specular.type = LightType.Point;
-            specular.color = Color.Lerp(anchor.Color, Color.white, anchor.IsChandelier ? 0.68f : 0.74f);
-            specular.intensity = anchor.BaseIntensity * (anchor.IsChandelier ? 0.045f : 0.035f);
-            specular.range = anchor.IsChandelier ? 9.0f : 7.5f;
-            specular.bounceIntensity = 0f;
-            specular.shadows = LightShadows.None;
-            specular.renderMode = LightRenderMode.ForcePixel;
-            specular.lightmapBakeType = LightmapBakeType.Realtime;
-        }
-
         if (createFlicker)
         {
             ConfigureFlicker(pointObject.AddComponent<FlickerLight>(), point.intensity * 0.97f, point.intensity * 1.02f, 0.45f, 0.95f, 0.92f);
@@ -1543,78 +1486,15 @@ public static class WolfDynamicLightingSetup
         return true;
     }
 
-    private static void CreateCeilingGlowLight(Transform parent, LampAnchor anchor)
-    {
-        GameObject glowObject = CreateChild(parent, "ceiling glow");
-        glowObject.transform.localPosition = Vector3.down * 0.20f;
-        glowObject.transform.localRotation = Quaternion.LookRotation(Vector3.up);
 
-        Light glow = glowObject.AddComponent<Light>();
-        bool isOpeningBlueRoom = IsOpeningBlueRoomAnchor(anchor.Position);
-        glow.type = LightType.Spot;
-        glow.color = Color.Lerp(anchor.Color, Color.white, 0.42f);
-        glow.intensity = anchor.BaseIntensity * (isOpeningBlueRoom ? 0.54f : (anchor.IsChandelier ? 0.50f : 0.68f));
-        glow.range = anchor.IsChandelier ? IsolatedCeilingGlowRange + 0.5f : IsolatedCeilingGlowRange;
-        glow.spotAngle = 145f;
-        glow.bounceIntensity = 0.0f;
-        glow.shadows = LightShadows.None;
-        glow.cullingMask = LampLightingMask;
-        glow.renderMode = LightRenderMode.ForcePixel;
-        glow.lightmapBakeType = LightmapBakeType.Realtime;
-    }
 
-    private static void CreateCeilingDiffuserLights(Transform parent, LampAnchor anchor)
-    {
-        CreateCeilingDiffuserLight(parent, anchor, "ceiling diffuser north", Vector3.forward);
-        CreateCeilingDiffuserLight(parent, anchor, "ceiling diffuser south", Vector3.back);
-        CreateCeilingDiffuserLight(parent, anchor, "ceiling diffuser east", Vector3.right);
-        CreateCeilingDiffuserLight(parent, anchor, "ceiling diffuser west", Vector3.left);
-    }
 
-    private static void CreateCeilingDiffuserLight(Transform parent, LampAnchor anchor, string name, Vector3 horizontalOffset)
-    {
-        GameObject diffuserObject = CreateChild(parent, name);
-        diffuserObject.transform.localPosition = horizontalOffset * 1.35f + Vector3.down * 0.14f;
 
-        Light diffuser = diffuserObject.AddComponent<Light>();
-        bool isOpeningBlueRoom = IsOpeningBlueRoomAnchor(anchor.Position);
-        diffuser.type = LightType.Point;
-        diffuser.color = Color.Lerp(anchor.Color, Color.white, 0.48f);
-        diffuser.intensity = anchor.BaseIntensity * (isOpeningBlueRoom ? 0.068f : (anchor.IsChandelier ? 0.075f : 0.120f));
-        diffuser.range = anchor.IsChandelier ? IsolatedCeilingDiffuserRange + 0.9f : IsolatedCeilingDiffuserRange + 0.7f;
-        diffuser.bounceIntensity = 0.0f;
-        diffuser.shadows = LightShadows.None;
-        diffuser.cullingMask = LampLightingMask;
-        diffuser.renderMode = LightRenderMode.ForcePixel;
-        diffuser.lightmapBakeType = LightmapBakeType.Realtime;
-    }
 
-    private static void CreateWallScatterLights(Transform parent, LampAnchor anchor)
-    {
-        CreateWallScatterLight(parent, anchor, "wall scatter north", Vector3.forward);
-        CreateWallScatterLight(parent, anchor, "wall scatter south", Vector3.back);
-        CreateWallScatterLight(parent, anchor, "wall scatter east", Vector3.right);
-        CreateWallScatterLight(parent, anchor, "wall scatter west", Vector3.left);
-    }
 
-    private static void CreateWallScatterLight(Transform parent, LampAnchor anchor, string name, Vector3 horizontalDirection)
-    {
-        GameObject scatterObject = CreateChild(parent, name);
-        scatterObject.transform.localPosition = horizontalDirection * 1.85f + Vector3.down * 0.18f;
 
-        Light scatter = scatterObject.AddComponent<Light>();
-        bool isOpeningBlueRoom = IsOpeningBlueRoomAnchor(anchor.Position);
-        scatter.type = LightType.Point;
-        scatter.color = Color.Lerp(anchor.Color, Color.white, 0.50f);
-        scatter.intensity = anchor.BaseIntensity * (isOpeningBlueRoom ? 0.062f : (anchor.IsChandelier ? 0.068f : 0.118f));
-        scatter.range = anchor.IsChandelier ? IsolatedWallScatterRange + 0.9f : IsolatedWallScatterRange + 0.7f;
-        scatter.spotAngle = 30f;
-        scatter.bounceIntensity = 0.0f;
-        scatter.shadows = LightShadows.None;
-        scatter.cullingMask = LampLightingMask;
-        scatter.renderMode = LightRenderMode.ForcePixel;
-        scatter.lightmapBakeType = LightmapBakeType.Realtime;
-    }
+
+
 
     private static bool IsOpeningBlueRoomAnchor(Vector3 position)
     {
@@ -1635,17 +1515,7 @@ public static class WolfDynamicLightingSetup
             (Mathf.Abs(anchor.Position.x - 69.0f) < 1.0f && Mathf.Abs(anchor.Position.z - 13.0f) < 1.0f);
     }
 
-    private static void CreateLampSurfaceReflections(
-        Transform parent,
-        LampAnchor anchor,
-        Material warmWallReflectionMaterial,
-        Material coolWallReflectionMaterial)
-    {
-        if (ShouldCreateLampWallReflection(anchor))
-        {
-            CreateWallLightReflections(parent, anchor, warmWallReflectionMaterial, coolWallReflectionMaterial);
-        }
-    }
+
 
     private static bool ShouldCreateLampWallReflection(LampAnchor anchor)
     {
@@ -1664,51 +1534,9 @@ public static class WolfDynamicLightingSetup
             && position.z <= 109.0f;
     }
 
-    private static void CreateLargeStoneRoomFillLight(Transform parent, LampAnchor anchor)
-    {
-        GameObject fillObject = CreateChild(parent, "stone room fill");
-        fillObject.transform.localPosition = Vector3.down * 0.92f;
 
-        Light fill = fillObject.AddComponent<Light>();
-        fill.type = LightType.Point;
-        fill.color = Color.Lerp(anchor.Color, Color.white, 0.64f);
-        fill.intensity = anchor.BaseIntensity * (anchor.IsChandelier ? 0.055f : 0.050f);
-        fill.range = anchor.IsChandelier ? IsolatedCeilingScatterRange + 0.7f : IsolatedCeilingScatterRange;
-        fill.bounceIntensity = 0.0f;
-        fill.shadows = LightShadows.None;
-        fill.cullingMask = LampLightingMask;
-        fill.renderMode = LightRenderMode.ForcePixel;
-        fill.lightmapBakeType = LightmapBakeType.Realtime;
-    }
 
-    private static int CreateLargeLocationBalanceFills(Transform parent)
-    {
-        GameObject fillGroup = CreateChild(parent, "Large Location Balance Fills");
-        for (int i = 0; i < LargeLocationBalanceFills.Length; i++)
-        {
-            RoomBalanceFill balanceFill = LargeLocationBalanceFills[i];
-            GameObject fillObject = CreateChild(fillGroup.transform, $"balance fill {i + 1:00} - {balanceFill.Name}");
-            fillObject.transform.position = balanceFill.Position;
 
-            Light fill = fillObject.AddComponent<Light>();
-            fill.type = LightType.Point;
-            fill.color = Color.Lerp(CoolLamp, Color.white, 0.68f);
-            fill.intensity = balanceFill.Intensity;
-            fill.range = Mathf.Min(balanceFill.Range, IsolatedLargeFillRange);
-            fill.bounceIntensity = 0.0f;
-            fill.shadows = LightShadows.Soft;
-            fill.shadowStrength = 0.28f;
-            fill.shadowBias = 0.035f;
-            fill.shadowNormalBias = 0.28f;
-            fill.shadowNearPlane = 0.12f;
-            fill.shadowResolution = LightShadowResolution.Medium;
-            fill.cullingMask = LampLightingMask;
-            fill.renderMode = LightRenderMode.ForcePixel;
-            fill.lightmapBakeType = LightmapBakeType.Realtime;
-        }
-
-        return LargeLocationBalanceFills.Length;
-    }
 
     private static int CreateOpeningBlueRoomLightingCheckpoints(Transform parent)
     {
@@ -1811,17 +1639,7 @@ public static class WolfDynamicLightingSetup
         }
     }
 
-    private static void CreateCeilingLightSpill(
-        Transform parent,
-        LampAnchor anchor,
-        Material warmCeilingSpillMaterial,
-        Material coolCeilingSpillMaterial)
-    {
-        UpsertCeilingLightSpill(
-            parent,
-            anchor.IsChandelier,
-            anchor.IsChandelier ? warmCeilingSpillMaterial : coolCeilingSpillMaterial);
-    }
+
 
     private static int EnsureCeilingLightSpills(Material warmCeilingSpillMaterial, Material coolCeilingSpillMaterial)
     {
@@ -1874,37 +1692,7 @@ public static class WolfDynamicLightingSetup
         EditorUtility.SetDirty(spill);
     }
 
-    private static void CreateWallLightReflections(
-        Transform parent,
-        LampAnchor anchor,
-        Material warmWallReflectionMaterial,
-        Material coolWallReflectionMaterial)
-    {
-        Vector3 origin = anchor.Position + Vector3.down * (anchor.IsChandelier ? 0.42f : 0.32f);
-        Vector3[] directions =
-        {
-            Vector3.forward,
-            Vector3.back,
-            Vector3.left,
-            Vector3.right
-        };
 
-        bool openingBlueRoom = IsOpeningBlueRoomAnchor(anchor.Position);
-        float maxDistance = openingBlueRoom ? 6.8f : (anchor.IsChandelier ? 9.6f : 8.4f);
-        Material material = anchor.IsChandelier ? warmWallReflectionMaterial : coolWallReflectionMaterial;
-
-        for (int i = 0; i < directions.Length; i++)
-        {
-            Vector3 direction = directions[i];
-            if (TryFindSceneSurface(origin, direction, maxDistance, SurfaceTarget.Wall, out RaycastHit hit))
-            {
-                Vector3 position = hit.point + hit.normal * 0.024f;
-                float width = openingBlueRoom ? 4.4f : (anchor.IsChandelier ? 6.4f : 5.4f);
-                float height = openingBlueRoom ? 1.8f : (anchor.IsChandelier ? 2.9f : 2.45f);
-                CreateSurfaceReflectionQuad(parent, "wall lamp reflection", position, hit.normal, Vector3.up, material, width, height);
-            }
-        }
-    }
 
     private static bool TryFindSceneSurface(
         Vector3 origin,
@@ -1963,54 +1751,9 @@ public static class WolfDynamicLightingSetup
             objectName == "wall lamp reflection";
     }
 
-    private static void CreateIsolatedFloorReflectionQuad(
-        Transform parent,
-        Vector3 position,
-        Vector3 normal,
-        Material material,
-        float width,
-        float height)
-    {
-        CreateIsolatedFloorReflectionQuad(parent, "floor lamp reflection", position, normal, material, width, height);
-    }
 
-    private static void CreateIsolatedFloorReflectionQuad(
-        Transform parent,
-        string name,
-        Vector3 position,
-        Vector3 normal,
-        Material material,
-        float width,
-        float height)
-    {
-        Vector3 safeNormal = normal.sqrMagnitude > 0.001f ? normal.normalized : Vector3.up;
-        Vector3 xAxis = Vector3.ProjectOnPlane(Vector3.right, safeNormal);
-        if (xAxis.sqrMagnitude < 0.001f)
-        {
-            xAxis = Vector3.ProjectOnPlane(Vector3.forward, safeNormal);
-        }
 
-        xAxis.Normalize();
-        Vector3 zAxis = Vector3.Cross(safeNormal, xAxis).normalized;
 
-        float positiveX = FindReflectionBoundaryExtent(position, safeNormal, xAxis, width * 0.5f);
-        float negativeX = FindReflectionBoundaryExtent(position, safeNormal, -xAxis, width * 0.5f);
-        float positiveZ = FindReflectionBoundaryExtent(position, safeNormal, zAxis, height * 0.5f);
-        float negativeZ = FindReflectionBoundaryExtent(position, safeNormal, -zAxis, height * 0.5f);
-
-        float isolatedWidth = positiveX + negativeX;
-        float isolatedHeight = positiveZ + negativeZ;
-        if (isolatedWidth < MinimumIsolatedReflectionSize || isolatedHeight < MinimumIsolatedReflectionSize)
-        {
-            return;
-        }
-
-        Vector3 isolatedCenter = position +
-            xAxis * ((positiveX - negativeX) * 0.5f) +
-            zAxis * ((positiveZ - negativeZ) * 0.5f);
-
-        CreateSurfaceReflectionQuad(parent, name, isolatedCenter, safeNormal, zAxis, material, isolatedWidth, isolatedHeight);
-    }
 
     private static float FindReflectionBoundaryExtent(Vector3 center, Vector3 normal, Vector3 direction, float requestedExtent)
     {
@@ -2069,51 +1812,7 @@ public static class WolfDynamicLightingSetup
             objectName == "wall lamp reflection";
     }
 
-    private static void CreateSurfaceReflectionQuad(
-        Transform parent,
-        string name,
-        Vector3 position,
-        Vector3 normal,
-        Vector3 localUpAxis,
-        Material material,
-        float width,
-        float height)
-    {
-        if (material == null)
-        {
-            return;
-        }
 
-        GameObject reflection = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        reflection.name = name;
-        reflection.transform.SetParent(parent, true);
-        reflection.transform.position = position;
-        Vector3 safeNormal = normal.sqrMagnitude > 0.001f ? normal.normalized : Vector3.forward;
-        Vector3 safeUp = Vector3.ProjectOnPlane(localUpAxis, safeNormal);
-        if (safeUp.sqrMagnitude < 0.001f)
-        {
-            safeUp = Vector3.ProjectOnPlane(Vector3.up, safeNormal);
-        }
-        if (safeUp.sqrMagnitude < 0.001f)
-        {
-            safeUp = Vector3.right;
-        }
-
-        reflection.transform.rotation = Quaternion.LookRotation(safeNormal, safeUp.normalized);
-        reflection.transform.localScale = new Vector3(width, height, 1f);
-
-        Renderer renderer = reflection.GetComponent<Renderer>();
-        renderer.sharedMaterial = material;
-        renderer.receiveShadows = false;
-        renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
-        renderer.shadowCastingMode = ShadowCastingMode.Off;
-
-        Collider collider = reflection.GetComponent<Collider>();
-        if (collider != null)
-        {
-            Object.DestroyImmediate(collider);
-        }
-    }
 
     private static void CreateReflectionProbes(Transform parent, Bounds sceneBounds)
     {
@@ -2245,8 +1944,8 @@ public static class WolfDynamicLightingSetup
         }
 
         probe.mode = ReflectionProbeMode.Realtime;
-        probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
-        probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+        probe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+        probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
         probe.resolution = QualityReflectionProbeResolution;
         probe.intensity = intensity;
         probe.importance = importance;
@@ -2266,8 +1965,8 @@ public static class WolfDynamicLightingSetup
         probeObject.transform.position = position;
         ReflectionProbe probe = probeObject.AddComponent<ReflectionProbe>();
         probe.mode = ReflectionProbeMode.Realtime;
-        probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
-        probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+        probe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+        probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
         probe.resolution = QualityReflectionProbeResolution;
         probe.intensity = GlobalReflectionProbeIntensity;
         probe.boxProjection = true;
@@ -2281,8 +1980,8 @@ public static class WolfDynamicLightingSetup
         foreach (ReflectionProbe probe in Object.FindObjectsByType<ReflectionProbe>(FindObjectsInactive.Exclude))
         {
             probe.mode = ReflectionProbeMode.Realtime;
-            probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
-            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+            probe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
             probe.resolution = Mathf.Min(probe.resolution, 32);
             probe.intensity = Mathf.Min(probe.intensity, 0.65f);
             probe.shadowDistance = 0f;
@@ -2295,8 +1994,8 @@ public static class WolfDynamicLightingSetup
         foreach (ReflectionProbe probe in Object.FindObjectsByType<ReflectionProbe>(FindObjectsInactive.Exclude))
         {
             probe.mode = ReflectionProbeMode.Realtime;
-            probe.refreshMode = ReflectionProbeRefreshMode.OnAwake;
-            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.IndividualFaces;
+            probe.refreshMode = ReflectionProbeRefreshMode.EveryFrame;
+            probe.timeSlicingMode = ReflectionProbeTimeSlicingMode.NoTimeSlicing;
             probe.resolution = Mathf.Max(probe.resolution, QualityReflectionProbeResolution);
             string probeName = probe.gameObject.name;
             if (probeName.StartsWith("Opening Blue", System.StringComparison.Ordinal))
@@ -2928,3 +2627,4 @@ public static class WolfDynamicLightingSetup
     }
 }
 #endif
+

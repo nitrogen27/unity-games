@@ -174,7 +174,7 @@ namespace HelloWorldRoom.Editor
             scene.name = "WolfRepoLevel1VerticalRemake";
 
             ConfigureRenderSettings(level);
-            RenderSettings.ambientLight = new Color(0.42f, 0.42f, 0.45f);
+            RenderSettings.ambientLight = Color.black;
 
             GameObject root = new GameObject("Wolf3D Repo Level 1 - Vertical Remake");
             GameObject levelRoot = new GameObject("Level Geometry");
@@ -466,13 +466,6 @@ namespace HelloWorldRoom.Editor
             camera.backgroundColor = materials.CeilingColor.color;
             cameraObject.AddComponent<AudioListener>();
 
-            Light playerLight = cameraObject.AddComponent<Light>();
-            playerLight.type = LightType.Point;
-            playerLight.color = new Color(1f, 0.96f, 0.88f);
-            playerLight.intensity = 0.08f;
-            playerLight.range = 5.5f;
-            ConfigureGeneratedLight(playerLight, 0f);
-
             SerializedObject serializedController = new SerializedObject(controller);
             serializedController.FindProperty("playerCamera").objectReferenceValue = camera;
             serializedController.ApplyModifiedPropertiesWithoutUndo();
@@ -515,27 +508,15 @@ namespace HelloWorldRoom.Editor
 
         private static void CreateRemakeLights()
         {
-            // Basement — bright central ceiling lamp + four warm wall sconces + a cool
-            // back fill so the room reads as enclosed and lit, not a scary pit.
+            // Physical basement ceiling fixture and four wall sconces.
             CreatePointLight("Basement Ceiling Light",   new Vector3(69f,   -0.40f, 22f),    new Color(1.00f, 0.92f, 0.78f), 4.5f, 12f);
             CreatePointLight("Basement Sconce West",     new Vector3(63.5f, -1.00f, 22f),    new Color(1.00f, 0.78f, 0.42f), 1.6f, 6f);
             CreatePointLight("Basement Sconce East",     new Vector3(74.5f, -1.00f, 22f),    new Color(1.00f, 0.78f, 0.42f), 1.6f, 6f);
             CreatePointLight("Basement Sconce North",    new Vector3(69f,   -1.00f, 27.4f),  new Color(1.00f, 0.78f, 0.42f), 1.6f, 6f);
             CreatePointLight("Basement Sconce South",    new Vector3(69f,   -1.00f, 16.6f),  new Color(1.00f, 0.86f, 0.55f), 1.8f, 7f);
-            CreatePointLight("Basement Cool Fill",       new Vector3(69f,   -2.20f, 22f),    new Color(0.55f, 0.70f, 1.00f), 0.9f, 9f);
 
-            // Down-stair lighting — top landing + bottom landing.
-            CreatePointLight("Down Stair Top Light",     new Vector3(69f,    0.10f,  9.6f),  new Color(1.00f, 0.86f, 0.55f), 2.0f, 6f);
-            CreatePointLight("Down Stair Bottom Light",  new Vector3(69f,   -2.65f, 16.2f),  new Color(1.00f, 0.86f, 0.55f), 2.2f, 7f);
 
-            // Up-stair lighting — top of the gallery stair + bottom near main hall.
-            CreatePointLight("Up Stair Bottom Light",    new Vector3(54.7f,  0.20f, 59f),    new Color(1.00f, 0.86f, 0.55f), 2.0f, 6f);
-            CreatePointLight("Up Stair Top Light",       new Vector3(63.0f,  3.20f, 59f),    new Color(1.00f, 0.86f, 0.55f), 2.0f, 7f);
 
-            // Upper gallery — kept cool blue accent + a neutral lift so the deck
-            // isn't too dark relative to the warmly-lit stair.
-            CreatePointLight("Upper Gallery Blue Light", new Vector3(77f,    4.80f, 62f),    new Color(0.45f, 0.62f, 1.00f), 2.4f, 14f);
-            CreatePointLight("Upper Gallery Fill",       new Vector3(70f,    3.80f, 62f),    new Color(1.00f, 0.95f, 0.85f), 1.4f, 12f);
         }
 
         private static void CreatePointLight(string name, Vector3 position, Color color, float intensity, float range)
@@ -1192,7 +1173,7 @@ namespace HelloWorldRoom.Editor
         private static void ConfigureGeneratedLight(Light light, float bounceIntensity)
         {
             light.bounceIntensity = bounceIntensity;
-            light.shadows = LightShadows.None;
+            light.shadows = LightShadows.Soft;
             light.renderMode = LightRenderMode.Auto;
             light.lightmapBakeType = LightmapBakeType.Realtime;
         }
@@ -1440,7 +1421,7 @@ namespace HelloWorldRoom.Editor
         private static void ConfigureRenderSettings(WolfRepoLevel level)
         {
             RenderSettings.ambientMode = AmbientMode.Flat;
-            RenderSettings.ambientLight = new Color(0.55f, 0.55f, 0.55f);
+            RenderSettings.ambientLight = Color.black;
             RenderSettings.fog = false;
             RenderSettings.skybox = null;
             DynamicGI.UpdateEnvironment();
@@ -2086,3 +2067,4 @@ namespace HelloWorldRoom.Editor
         }
     }
 }
+

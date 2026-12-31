@@ -584,7 +584,7 @@ namespace WolfMini.Level
             bulb.GetComponent<Renderer>().sharedMaterial = bulbMaterial;
             DestroySafely(bulb.GetComponent<Collider>());
 
-            AddCeilingSpill(parent, name, basePosition, ceilingY, warm);
+
 
             if (!withLight)
             {
@@ -601,34 +601,12 @@ namespace WolfMini.Level
             // deferred, so slightly lower values give a comparable exposure.
             light.intensity = warm ? 1.4f : 1.15f;
             light.range = (warm ? 16f : 13f) * WorldScale;
-            light.bounceIntensity = 0.15f;
-            light.shadows = LightShadows.None;
+            light.bounceIntensity = 1f;
+            light.shadows = LightShadows.Soft;
         }
 
         /// <summary>Soft light pool on the ceiling around the lamp, as in the target-look scene.</summary>
-        private void AddCeilingSpill(Transform parent, string name, Vector3 basePosition, float ceilingY, bool warm)
-        {
-            Material spillMaterial = warm ? materialLibrary.CeilingSpillWarmMaterial : materialLibrary.CeilingSpillCoolMaterial;
-            if (spillMaterial == null)
-            {
-                return;
-            }
 
-            GameObject spill = GameObject.CreatePrimitive(PrimitiveType.Quad);
-            spill.name = $"{name} ceiling spill {basePosition.x:0},{basePosition.z:0}";
-            spill.transform.SetParent(parent, true);
-            spill.transform.position = new Vector3(basePosition.x, ceilingY - 0.02f, basePosition.z);
-            spill.transform.rotation = Quaternion.Euler(90f, 0f, 0f);
-            float diameter = (warm ? 4.8f : 3.8f) * WorldScale;
-            spill.transform.localScale = new Vector3(diameter, diameter, 1f);
-
-            Renderer renderer = spill.GetComponent<Renderer>();
-            renderer.sharedMaterial = spillMaterial;
-            renderer.receiveShadows = false;
-            renderer.reflectionProbeUsage = UnityEngine.Rendering.ReflectionProbeUsage.Off;
-            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            DestroySafely(spill.GetComponent<Collider>());
-        }
 
         private void CreateBillboard(Transform parent, string name, Vector3 position, Vector2 scale, Material material, bool blocking, float floorY)
         {
@@ -772,3 +750,4 @@ namespace WolfMini.Level
         }
     }
 }
+

@@ -66,14 +66,8 @@ Shader "WolfMini/Two Rooms Lantern"
                     o.albedo = tint*tarnish;
                     o.metallic = lerp(.68,.86,brass);
                     o.smoothness = .49+.15*brass+.15*grain+.07*wear;
-                    // The guard and the rim stand close to the large glass and reflect
-                    // it. The fixture has no independent emission.
-                    float3 toLight = normalize(-p);
-                    float form = .5+.5*dot(n,toLight);
-                    float mirror = pow(saturate(dot(reflect(-view,n),toLight)),14);
-                    float3 metal = SRGBToLinear(tint*tarnish);
-                    float3 reflection = metal*(form*form) + lerp(metal,1,pow(edge,5))*(.30*mirror);
-                    o.emission = reflector ? 0 : _Bulb * reflection * (Glass / (1+19*dot(p,p)));
+                    // Metal receives the real lamp through the BRDF and GI.
+                    o.emission = 0;
                 }
                 o.albedo = SRGBToLinear(o.albedo);
             }
@@ -85,3 +79,4 @@ Shader "WolfMini/Two Rooms Lantern"
         UsePass "Universal Render Pipeline/Lit/MotionVectors"
     }
 }
+

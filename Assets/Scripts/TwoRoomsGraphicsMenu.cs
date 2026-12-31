@@ -63,7 +63,6 @@ namespace HelloWorldRoom
             foreach (var fixture in FindObjectsByType<TwoRoomsLuminaire>())
                 if (fixture.TryGetComponent(out Light lamp)) lampPower[lamp] = lamp.intensity;
             if (RenderSettings.sun) skyPower[RenderSettings.sun] = RenderSettings.sun.intensity;
-            if (lighting.WindowLight) skyPower[lighting.WindowLight] = lighting.WindowLight.intensity;
             CreateGrade();
             Load();
         }
@@ -124,7 +123,6 @@ namespace HelloWorldRoom
         {
             var rays = TwoRoomsRayMode.Current;
             if (rays) rays.SetHardware(on);
-            if (lighting.BounceOnMetal != on) lighting.SetMetal(on);
         }
 
         // The setters only apply; clicks in the menu are what gets remembered.
@@ -162,6 +160,7 @@ namespace HelloWorldRoom
             TwoRoomsAtmosphere.Density = haze;
             foreach (var pair in lampPower) if (pair.Key) pair.Key.intensity = pair.Value * lamps;
             foreach (var pair in skyPower) if (pair.Key) pair.Key.intensity = pair.Value * sun;
+            lighting.EnvironmentIntensity = sun;
             // Override a value only when its slider has moved.
             Grade(colors.postExposure, baseExposure + exposure, exposure != 0);
             Grade(colors.contrast, baseContrast + contrast, contrast != 0);
@@ -237,9 +236,8 @@ namespace HelloWorldRoom
         {
             if (!open) return;
             var rays = TwoRoomsRayMode.Current;
-            // The R, T, B and M keys change the same things, so read the live state.
-            int rayState = !rays ? -1 : rays.Hardware && lighting.BounceOnMetal ? 0 :
-                !rays.Rays && !lighting.BounceOnMetal ? 1 : -1;
+            // Direct-shadow backend and indirect transport are independent.
+            int rayState = !rays ? -1 : rays.Hardware ? 0 : !rays.Rays ? 1 : -1;
             bool traced = rays && rays.Hardware && rays.Direct != null;
 
             label ??= new GUIStyle { clipping = TextClipping.Clip };
@@ -253,7 +251,7 @@ namespace HelloWorldRoom
             bool close = Button(new Rect(302, 11, 72, 26), "G   ×", false);
 
             float y = 42;
-            Section(ref y, "ТРАССИРОВКА ЛУЧЕЙ", "Metal RT (не NVIDIA RTX)");
+            Section(ref y, "ТЕНИ: METAL RT", "отражённый свет — отдельно");
             int click = Row(ref y, RayNames, rayState, rays);
             if (click >= 0) { SetRays(click == 0); PlayerPrefs.SetInt(Key + "Rays", click == 0 ? 1 : 0); Apply(); }
 
@@ -263,7 +261,7 @@ namespace HelloWorldRoom
             if (click >= 0) { SetShadows(click); Keep("Softness", softness); }
             if (Slider(ref y, "Мягкость", ref softness, 0, 1, .05f, $"{softness * 100:0}%", traced)) { Keep("Softness", softness); Apply(); }
 
-            Section(ref y, "ОСВЕЩЕНИЕ", "");
+            Section(ref y, "ОСВЕЩЕНИЕ", lighting.ModeName);
             click = Row(ref y, LightingNames, Match(BouncePresets, Bounce), true);
             if (click >= 0) { SetLighting(click); Keep("Bounce", Bounce); }
             float bounce = Bounce;
@@ -372,3 +370,4 @@ namespace HelloWorldRoom
             GUI.DrawTexture(area, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, color, 0, 0);
     }
 }
+

@@ -57,6 +57,7 @@ float _TRVisCount;                              // textures in use: 2 past 17 la
 #define TR_WINDOW 10
 groupshared uint4 _TRWindow[TR_WINDOW * TR_WINDOW];     // the sample's bits and 1, or zeros
 groupshared float3 _TRWindowPosition[TR_WINDOW * TR_WINDOW];
+groupshared float3 _TRWindowNormal[TR_WINDOW * TR_WINDOW];
 
 // Counts are binary numbers spread over six words, so all lights add at once.
 void TRAdd(inout uint3 sum[6], uint3 bits, uint weight)     // weight 1 or 2
@@ -93,7 +94,9 @@ float3 TRFlatNormal(uint2 pixel, float3 world)
 
 bool TRSameSurface(uint index, float3 p, float3 flatNormal, float tolerance)
 {
-    return _TRWindow[index].w != 0 && abs(dot(_TRWindowPosition[index] - p, flatNormal)) < tolerance;
+    return _TRWindow[index].w != 0 &&
+        dot(_TRWindowNormal[index], flatNormal) > .95 &&
+        abs(dot(_TRWindowPosition[index] - p, flatNormal)) < tolerance;
 }
 
 // Six bits of the 22-bit words, starting at the given light.
@@ -141,15 +144,20 @@ void Resolve(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint inde
         int2 block = corner + int2(e % TR_WINDOW, e / TR_WINDOW);
         uint4 entry = 0;
         float3 position = 0;
+        float3 flatNormal = 0;
         if (all(block >= 0) && all(block < (((int2)_TRView.xy + 1) >> 1)))
         {
             float4 traced = _TRTraced.Load(int3(block, 0));
             float3 normal;
             if (traced.w > 0 && TRSurfaceAt(TRTracedPixel(block), position, normal))
+            {
                 entry = uint4((uint3)traced.xyz, 1);
+                flatNormal = TRFlatNormal(TRTracedPixel(block), position);
+            }
         }
         _TRWindow[e] = entry;
         _TRWindowPosition[e] = position;
+        _TRWindowNormal[e] = flatNormal;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -192,27 +200,11 @@ void Resolve(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint inde
 
     if (total == 0)
     {
-        // A sliver or an edge with no sample of its own surface: take the closest one.
-        int2 around = (int2)floor(at) - 1;
-        float best = 1e9;
-        uint3 bits = 0;
-        [loop] for (int y = 0; y < 4; ++y)
-        [loop] for (int x = 0; x < 4; ++x)
-        {
-            uint i = (around.y + y) * TR_WINDOW + around.x + x;
-            if (_TRWindow[i].w == 0) continue;
-            float3 d = _TRWindowPosition[i] - p;
-            float gap = abs(dot(d, flatNormal)) + length(d) * .01;
-            if (gap < best) { best = gap; bits = _TRWindow[i].xyz; }
-        }
-        // Nothing traced nearby: w = 0 sends the surface shader to its own rays.
-        if (best == 1e9)
-        {
-            TRStore(pixel, 0, 0, 0);
-            return;
-        }
-        some = every = bits;
-        total = 1;
+        // A door edge without a sample must trace its own visibility. Borrowing
+        // a neighbouring wall's mask turns that wall's light into a false highlight.
+        // w = 0 selects the per-fragment ray fallback in TRRays.hlsl.
+        TRStore(pixel, 0, 0, 0);
+        return;
     }
 
     uint bias = total / 2;
@@ -245,3 +237,4 @@ void PrepareHaze(uint2 pixel : SV_DispatchThreadID)
     float jitter = TRHazeJitter(center, _TRHazeSettings.y > 0);
     _TRSurface[pixel] = float4(segment, -1.0 - jitter);
 }
+

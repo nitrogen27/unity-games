@@ -158,7 +158,7 @@ namespace HelloWorldRoom
             if (rayMode)
             {
                 string label = rayMode.Direct?.UsingHaze == true ? "Shadows + Fog" : "Shadows";
-                text = $"FPS {Fps:0} / {RefreshHz:0.#} Hz   GI {(lighting ? lighting.ModeName : "OFF")}\n{label}  {rayMode.ShadowMode}";
+                text = $"FPS {Fps:0} / {RefreshHz:0.#} Hz   {(lighting ? lighting.ModeName : "GI OFF")}\n{label}  {rayMode.ShadowMode}";
             }
             elapsed = 0;
             frames = 0;
@@ -182,3 +182,4 @@ namespace HelloWorldRoom
             GUI.DrawTexture(plate, Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, colour, border, 0);
     }
 }
+

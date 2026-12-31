@@ -748,23 +748,23 @@ namespace HelloWorldRoom.Editor.Tests
         }
 
         [Test]
-        public void AtriumBuildAddsTargetLookLightingRig()
+        public void AtriumBuildUsesOnlyPhysicalEmitters()
         {
             GameObject root = BuildConvertedSector();
             try
             {
                 Assert.That(FindDescendant(root.transform, "Atrium Lighting"), Is.Not.Null);
-                Assert.That(FindDescendant(root.transform, "atrium floor reflection 01"), Is.Not.Null);
-                Assert.That(FindDescendant(root.transform, "atrium lower fill 01"), Is.Not.Null);
-                Assert.That(FindDescendant(root.transform, "atrium vertical glow 01"), Is.Not.Null);
-                Assert.That(FindDescendant(root.transform, "atrium upper fill 01"), Is.Not.Null);
+                Assert.That(FindDescendant(root.transform, "atrium floor reflection 01"), Is.Null);
+                Assert.That(FindDescendant(root.transform, "atrium lower fill 01"), Is.Null);
+                Assert.That(FindDescendant(root.transform, "atrium vertical glow 01"), Is.Null);
+                Assert.That(FindDescendant(root.transform, "atrium upper fill 01"), Is.Null);
 
-                Assert.That(HasLight(root, "atrium lower fill 01", LightShadows.Soft), Is.True);
-                Assert.That(HasLight(root, "atrium upper fill 01", LightShadows.Soft), Is.True);
+                Assert.That(HasLight(root, "atrium lower fill 01", LightShadows.Soft), Is.False);
+                Assert.That(HasLight(root, "atrium upper fill 01", LightShadows.Soft), Is.False);
                 Assert.That(HasLightNameContaining(root, "chandelier light ", LightShadows.Soft), Is.True);
-                Assert.That(HasLightNameContaining(root, "ceiling bounce", LightShadows.None), Is.True);
-                Assert.That(HasRendererNameContaining(root, "floor reflection"), Is.True);
-                Assert.That(HasRendererNameContaining(root, "wall reflection"), Is.True);
+                Assert.That(HasLightNameContaining(root, "ceiling bounce", LightShadows.None), Is.False);
+                Assert.That(HasRendererNameContaining(root, "floor reflection"), Is.False);
+                Assert.That(HasRendererNameContaining(root, "wall reflection"), Is.False);
             }
             finally
             {
@@ -832,18 +832,18 @@ namespace HelloWorldRoom.Editor.Tests
                 }
 
                 // Per core: six recessed ceiling lights, six wall sconces,
-                // two landing fills and three storey-vestibule fills.
+                // no virtual bounce lights or painted reflection overlays.
                 Assert.That(downlights, Is.EqualTo(12));
-                Assert.That(downlightBounces, Is.EqualTo(12));
+                Assert.That(downlightBounces, Is.EqualTo(0));
                 Assert.That(sconces, Is.EqualTo(12));
-                Assert.That(sconceBounces, Is.EqualTo(12));
-                Assert.That(landingFills, Is.EqualTo(4));
-                Assert.That(vestibuleFills, Is.EqualTo(6));
-                Assert.That(ceilingOmnis, Is.EqualTo(12));
-                Assert.That(ceilingUplights, Is.EqualTo(12));
-                Assert.That(HasRendererNameContaining(root, "Classic stair downlight ceiling spill"), Is.True);
-                Assert.That(HasRendererNameContaining(root, "Classic stair sconce S6_ClassicCore wall reflection"), Is.True);
-                Assert.That(HasRendererNameContaining(root, "Bright stair ceiling wash S6_ClassicCore"), Is.True);
+                Assert.That(sconceBounces, Is.EqualTo(0));
+                Assert.That(landingFills, Is.EqualTo(0));
+                Assert.That(vestibuleFills, Is.EqualTo(0));
+                Assert.That(ceilingOmnis, Is.EqualTo(0));
+                Assert.That(ceilingUplights, Is.EqualTo(0));
+                Assert.That(HasRendererNameContaining(root, "Classic stair downlight ceiling spill"), Is.False);
+                Assert.That(HasRendererNameContaining(root, "Classic stair sconce S6_ClassicCore wall reflection"), Is.False);
+                Assert.That(HasRendererNameContaining(root, "Bright stair ceiling wash S6_ClassicCore"), Is.False);
             }
             finally
             {
@@ -895,14 +895,13 @@ namespace HelloWorldRoom.Editor.Tests
                     }
                 }
 
-                // Two ceiling positions on each of the three storeys, one
-                // broad room fill per storey and two sconces per flight.
-                Assert.That(ceilingOmnis, Is.EqualTo(6));
-                Assert.That(ceilingUplights, Is.EqualTo(6));
-                Assert.That(roomFills, Is.EqualTo(3));
+                // Authored sconces survive; the unoccluded fill rig does not.
+                Assert.That(ceilingOmnis, Is.EqualTo(0));
+                Assert.That(ceilingUplights, Is.EqualTo(0));
+                Assert.That(roomFills, Is.EqualTo(0));
                 Assert.That(sconces, Is.EqualTo(4));
-                Assert.That(sconceBounces, Is.EqualTo(4));
-                Assert.That(HasRendererNameContaining(root, "Bright stair ceiling wash guarded stair"), Is.True);
+                Assert.That(sconceBounces, Is.EqualTo(0));
+                Assert.That(HasRendererNameContaining(root, "Bright stair ceiling wash guarded stair"), Is.False);
             }
             finally
             {
@@ -1110,3 +1109,4 @@ namespace HelloWorldRoom.Editor.Tests
         }
     }
 }
+
