@@ -22,6 +22,7 @@ namespace HelloWorldRoom
         [SerializeField] private AudioClip shot, impact, crash;
         [SerializeField] private Prop[] props;
         [SerializeField] private BastionFragments fragments;
+        private BastionBlood blood;
         private AudioSource sound;
         private Camera view;
         private float fired = -1, stride, sway;
@@ -33,10 +34,17 @@ namespace HelloWorldRoom
         public void Equip(Camera camera)
         {
             view = camera;
+            blood = new BastionBlood();
             previousPosition = camera.transform.position;
             sound = camera.gameObject.AddComponent<AudioSource>();
             sound.playOnAwake = false;
             sound.spatialBlend = 0;
+        }
+
+        public void Release()
+        {
+            blood?.Release();
+            if (sound) Object.Destroy(sound);
         }
 
         public bool WantsShot(bool playing)
@@ -47,7 +55,17 @@ namespace HelloWorldRoom
             return press && Time.time - fired >= .19f;
         }
 
-        public void Fire(BastionEncounter.Pickup[] pickups)
+        public void Report(AudioSource source) => source.PlayOneShot(shot, .38f);
+
+        public void Drip(Vector3 origin) => blood.Drip(origin);
+
+        public void Muzzle(Vector3 origin, Quaternion rotation)
+        {
+            var render = new RenderParams(flash) { camera = view, shadowCastingMode = ShadowCastingMode.Off };
+            Graphics.RenderMesh(render, flare, 0, Matrix4x4.TRS(origin, rotation, Vector3.one * 1.38f));
+        }
+
+        public void Fire(BastionEncounter.Pickup[] pickups, BastionGuard[] guards)
         {
             fired = Time.time;
             sound.PlayOneShot(shot, .54f);
@@ -55,9 +73,27 @@ namespace HelloWorldRoom
             Transform t = view.transform;
             // Do not use the jittered projection of the temporal AA camera.
             Ray ray = new Ray(t.position, t.forward);
-            bool blocked = Physics.Raycast(ray, out RaycastHit hit, 60f, Physics.DefaultRaycastLayers,
-                QueryTriggerInteraction.Ignore);
-            float nearest = blocked ? hit.distance : 60f;
+            // Compare all solid geometry, supplies and posed body parts along
+            // the same ray. A movement capsule is not a bullet target.
+            RaycastHit hit = default;
+            float nearest = 60f;
+            foreach (var solid in Physics.RaycastAll(ray, nearest, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            {
+                if (solid.distance >= nearest || solid.collider.TryGetComponent<BastionGuard>(out _)) continue;
+                hit = solid;
+                nearest = solid.distance;
+            }
+            BastionGuard victim = null;
+            BastionGuard.Part part = null;
+            foreach (var guard in guards)
+            {
+                if (!guard.isActiveAndEnabled) continue;
+                guard.Hear(ray.origin);
+                var contact = guard.Trace(ray, ref nearest);
+                if (contact == null) continue;
+                part = contact;
+                victim = guard;
+            }
 
             // Pickups have no physics colliders. Test their rotating local bounds
             // only up to the nearest solid hit, so they never obstruct walking or E.
@@ -82,15 +118,16 @@ namespace HelloWorldRoom
                 sound.PlayOneShot(crash, .24f);
                 return;
             }
-            if (!blocked) return;
-
-            if (hit.collider.TryGetComponent(out BastionGuard guard))
+            if (victim)
             {
                 struck = enemy = true;
-                guard.TakeHit();
-                fragments.Chips(hit.point, hit.normal, BastionFragments.Kind.Metal);
+                Vector3 point = ray.GetPoint(nearest);
+                victim.TakeHit(part, point, ray.origin);
+                blood.Spray(point, ray.direction);
+                sound.PlayOneShot(impact, .14f);
                 return;
             }
+            if (!hit.collider) return;
             foreach (var prop in props)
             {
                 if (prop.body != hit.collider) continue;
@@ -136,6 +173,7 @@ namespace HelloWorldRoom
                 camera = view, shadowCastingMode = ShadowCastingMode.Off, receiveShadows = true
             };
             fragments.Tick(render, dt);
+            blood.Draw(render, dt);
             Transform t = view.transform;
             var move = t.position - previousPosition;
             previousPosition = t.position;

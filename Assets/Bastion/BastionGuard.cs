@@ -3,158 +3,277 @@ using UnityEngine;
 namespace HelloWorldRoom
 {
     // Patrol points are authored on the clear lanes of the existing T corridor.
-    public sealed class BastionGuard : MonoBehaviour
+    public sealed partial class BastionGuard : MonoBehaviour
     {
         [SerializeField] private Vector3[] route;
         [SerializeField] private Transform jacket, mask, carbine;
         [SerializeField] private Limb left, right;
         [SerializeField] private float phase;
-        private int waypoint;
-        private float wait, alert, cooldown, walk, aim, recoil;
-        private bool secondShot;
-        private int hitsLeft = 3;
+        private enum State { Patrol, Pursue, Search, Engage, Retreat, Hide, Peek, Down, Dead }
+        private State state;
+        internal BastionNavigation navigation;
+        private AudioSource voice;
+        private int waypoint, burst;
+        private Vector3 known, cover, peek, turn, destination;
+        private float memory, wait, cooldown, walk, aim, recoil, speed, stuck;
+        private float replan, doorTime, flashUntil, obstructed;
+        private bool moving;
 
-        public void TakeHit()
+        private void Remember(Vector3 source)
         {
-            // A stagger interrupts a burst. Inactive guards also leave the shadow maps.
-            alert = 7;
-            recoil = 1;
-            cooldown = Mathf.Max(.35f, cooldown);
-            if (--hitsLeft == 0) gameObject.SetActive(false);
+            known = new Vector3(source.x, 0, source.z);
+            memory = 10;
         }
 
-        // A true result is one unobstructed hit. Recheck the sightline for each shot.
-        public bool Tick(Vector3 feet, float dt)
+        internal void Hear(Vector3 source)
         {
-            Vector3 position = transform.position;
-            Vector3 offset = feet - position;
-            offset.y = 0;
-            float distance = offset.magnitude;
-            Vector3 direction = offset.normalized;
-            bool sees = distance < 37 && (alert > 0 || distance < 5.2f || Vector3.Dot(transform.forward, direction) > .08f)
-                && Physics.Linecast(mask.TransformPoint(0, .127f, 0), feet + Vector3.up * 1.28f,
-                    out RaycastHit hit, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
-                && hit.collider is CharacterController;
+            if (grounded || state is State.Retreat or State.Hide or State.Peek) return;
+            float range = Physics.Linecast(transform.position + Vector3.up * 2, source,
+                out var hit, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
+                && hit.collider is not CharacterController ? 12 : 24;
+            if ((source - transform.position).sqrMagnitude > range * range) return;
+            Remember(source);
+            if (state != State.Engage) state = State.Pursue;
+        }
 
-            bool moving = false;
-            bool fired = false;
-            alert = sees ? 7 : Mathf.Max(0, alert - dt);
-            cooldown -= dt;
-            recoil = Mathf.MoveTowards(recoil, 0, dt * 6);
-            aim = Mathf.MoveTowards(aim, sees ? 1 : 0, dt * 2.4f);
-            if (sees)
+        private void SeekCover()
+        {
+            if (navigation.Cover(transform.position, known, out cover, out peek))
             {
-                Turn(direction, dt);
-                if (aim > .85f && cooldown <= 0 && Vector3.Dot(transform.forward, direction) > .985f)
-                {
-                    fired = true;
-                    recoil = 1;
-                    cooldown = secondShot ? 2.2f : .22f;
-                    secondShot = !secondShot;
-                }
+                state = State.Retreat;
+                wait = 5;
             }
             else
             {
-                cooldown = Mathf.Max(.65f, cooldown);
-                secondShot = false;
-                wait -= dt;
-                Vector3 toPoint = route[waypoint] - position;
-                if (toPoint.sqrMagnitude < .01f)
+                // In the open, break the firing line with a short lateral run.
+                Vector3 side = Vector3.Cross(Vector3.up, known - transform.position).normalized * 2.7f;
+                if (hitSide > 0) side = -side;
+                if (!navigation.Clear(transform.position, transform.position + side, false)) side = -side;
+                if (!navigation.Clear(transform.position, transform.position + side, false)) return;
+                state = State.Peek;
+                peek = transform.position + side;
+                wait = 2.8f;
+            }
+        }
+
+        // In the seated pose the eyes are behind our own capsule. Ignore only
+        // that capsule, not the other sentry, geometry or a sliding door.
+        private readonly RaycastHit[] sight = new RaycastHit[16];
+        private bool ClearLine(Vector3 origin, Vector3 target)
+        {
+            Vector3 line = target - origin;
+            int count = Physics.RaycastNonAlloc(origin, line, sight, line.magnitude,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            if (count == sight.Length) return false;
+            for (int i = 0; i < count; ++i)
+            {
+                Collider c = sight[i].collider;
+                if (c != body && c is not CharacterController) return false;
+            }
+            return true;
+        }
+
+        // Only a clear shot that hits the player deals damage. Motion, muzzle
+        // flashes and actual shots are independent of whether the round hits.
+        internal bool Tick(Vector3 feet, float dt, BastionPistol pistol)
+        {
+            if (collapse >= 1) return false;
+            cooldown -= dt;
+            wait -= dt;
+            memory -= dt;
+            hurt = Mathf.MoveTowards(hurt, 0, 3.2f * dt);
+            recoil = Mathf.MoveTowards(recoil, 0, 6 * dt);
+            moving = false;
+            Vector3 position = transform.position;
+            Vector3 target = feet + Vector3.up * 1.34f;
+            Vector3 offset = feet - position;
+            offset.y = 0;
+            float distance = offset.magnitude;
+            bool sees = health > 0 && distance < 37 &&
+                (distance < 4 || Vector3.Dot(transform.forward, offset.normalized) > (memory > 0 ? -.38f : .16f)) &&
+                ClearLine(mask.TransformPoint(0, .127f, 0), target);
+            if (sees)
+            {
+                Remember(feet);
+                if (state is State.Patrol or State.Pursue or State.Search)
                 {
-                    waypoint = (waypoint + 1) % route.Length;
-                    wait = .55f;
-                }
-                else if (wait <= 0)
-                {
-                    Turn(toPoint, dt);
-                    // Travel and stride use the same uniform scale (4.2 scene units per 2.7 m).
-                    float step = 1.04f * transform.lossyScale.z * dt;
-                    if (Vector3.Dot(transform.forward, toPoint.normalized) > .9f &&
-                        !Physics.SphereCast(position + Vector3.up, .31f * transform.lossyScale.x, toPoint.normalized, out _, step + .05f,
-                            Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
-                    {
-                        transform.position = Vector3.MoveTowards(position, route[waypoint], step);
-                        moving = true;
-                    }
+                    state = State.Engage;
+                    cooldown = Mathf.Max(.48f, cooldown);
+                    burst = 0;
                 }
             }
+            else if (state == State.Engage)
+            {
+                state = State.Pursue;
+                burst = 0;
+            }
 
+            if (grounded)
+            {
+                transform.rotation = Quaternion.RotateTowards(transform.rotation, restFacing, 400 * dt);
+                fall = Mathf.MoveTowards(fall, 1, 1.75f * dt);
+                if (health <= 0) collapse = Mathf.MoveTowards(collapse, 1, 1.35f * dt);
+                if (body.enabled)
+                {
+                    body.height = Mathf.Lerp(1.8f, .82f, fall);
+                    body.center = new Vector3(0, body.height * .5f, -.12f * fall);
+                }
+            }
+            else if (hurt < .4f)
+            {
+                Think(dt, sees);
+            }
+
+            if (!moving) speed = 0;
+            bool shooting = sees && (state == State.Engage || (state == State.Down && fall >= 1));
             walk = Mathf.MoveTowards(walk, moving ? 1 : 0, dt * 8);
-            phase += dt * walk * 4.97f;
-            float incline = Mathf.Atan2(feet.y + 1.38f - position.y - 1.48f * transform.lossyScale.y, distance);
-            Pose(incline, Mathf.Sin(Time.time * 2.7f + phase));
-            return fired;
+            aim = Mathf.MoveTowards(aim, shooting && hurt < .3f ? 1 : 0, dt * 3);
+            float eye = Mathf.Lerp(1.48f, .55f, fall) * transform.lossyScale.y;
+            float incline = Mathf.Atan2(target.y - eye, Mathf.Max(.8f, distance));
+            Vector3 local = transform.InverseTransformDirection(offset);
+            float yaw = Mathf.Clamp(Mathf.Atan2(local.x, local.z), -.97f, .97f);
+            Pose(incline, yaw, Mathf.Sin(Time.time * 2.7f + phase));
+
+            if (health < 100 && Time.time > lastDrop && (moving || grounded))
+            {
+                lastDrop = Time.time + (grounded ? .62f : .44f);
+                pistol.Drip((badLeg == 0 ? jacket : badLeg < 0 ? left.thigh : right.thigh).position);
+            }
+            Vector3 muzzle = carbine.TransformPoint(0, 0, .457f);
+            bool landed = false;
+            bool ready = shooting && aim > .9f && cooldown <= 0 && Mathf.Abs(yaw) < (grounded ? .94f : .15f);
+            bool lineOfFire = ready && ClearLine(mask.position, muzzle) && ClearLine(muzzle, target);
+            // A corner or the other sentry can block the barrel even when
+            // the target is visible at eye level. Move for another angle.
+            obstructed = ready && !lineOfFire ? obstructed + dt : 0;
+            if (!grounded && obstructed > .44f)
+            {
+                SeekCover();
+                obstructed = 0;
+            }
+            if (lineOfFire)
+            {
+                recoil = 1;
+                flashUntil = Time.time + .065f;
+                pistol.Report(voice);
+                float accuracy = Mathf.Clamp(.98f - .024f * distance, .46f, .94f);
+                if (badArm != 0) accuracy *= .54f;
+                if (grounded) accuracy *= .68f;
+                landed = Random.value < accuracy;
+                if (++burst >= (badArm != 0 || grounded ? 1 : 2))
+                {
+                    burst = 0;
+                    cooldown = grounded ? 1.65f : 1.35f;
+                    if (!grounded) SeekCover();
+                }
+                else cooldown = .24f;
+            }
+            if (Time.time < flashUntil) pistol.Muzzle(muzzle, carbine.rotation);
+            return landed;
+        }
+
+        private void Think(float dt, bool sees)
+        {
+            switch (state)
+            {
+                case State.Patrol:
+                    if (wait > 0) return;
+                    if (Move(route[waypoint], false, dt) || stuck > 1.45f)
+                    {
+                        waypoint = (waypoint + 1) % route.Length;
+                        wait = .48f;
+                        stuck = 0;
+                    }
+                    break;
+                case State.Engage:
+                    Turn(known - transform.position, dt);
+                    break;
+                case State.Retreat:
+                    if (Move(cover, true, dt) || wait < 0 || stuck > .9f)
+                    {
+                        state = State.Hide;
+                        wait = badLeg != 0 ? 1.35f : .83f;
+                    }
+                    break;
+                case State.Hide:
+                    Turn(known - transform.position, dt);
+                    if (sees) state = State.Engage;
+                    else if (wait <= 0)
+                    {
+                        state = State.Peek;
+                        wait = 3;
+                    }
+                    break;
+                case State.Peek:
+                    if (Move(peek, true, dt) || wait < 0 || stuck > .8f)
+                    {
+                        state = sees ? State.Engage : State.Pursue;
+                        cooldown = .27f;
+                    }
+                    break;
+                case State.Pursue:
+                    if (memory < 0 || stuck > 2.2f || (transform.position - known).sqrMagnitude < 1.1f ||
+                        Move(known, true, dt))
+                    {
+                        state = State.Search;
+                        wait = 3.6f;
+                        stuck = 0;
+                    }
+                    break;
+                case State.Search:
+                    // Sweep the last known area without following a hidden player.
+                    transform.Rotate(0, dt * 112, 0);
+                    if (wait <= 0)
+                    {
+                        memory = 0;
+                        state = State.Patrol;
+                        float nearest = float.PositiveInfinity;
+                        for (int i = 0; i < route.Length; ++i)
+                        {
+                            float d = (route[i] - transform.position).sqrMagnitude;
+                            if (d >= nearest) continue;
+                            nearest = d;
+                            waypoint = i;
+                        }
+                    }
+                    break;
+            }
+        }
+
+        private bool Move(Vector3 to, bool run, float dt)
+        {
+            var here = transform.position;
+            if ((to - here).sqrMagnitude < .04f) return true;
+            if (Time.time >= replan || (destination - to).sqrMagnitude > .16f || (turn - here).sqrMagnitude < .03f)
+            {
+                destination = to;
+                turn = navigation.Next(here, to);
+                replan = Time.time + .42f;
+            }
+
+            Vector3 dir = (turn - here).normalized;
+            Turn(dir, dt);
+            if (dir == Vector3.zero) { stuck += dt; return false; }
+            if (Vector3.Dot(transform.forward, dir) < .8f) return false;
+            float pace = run ? 3.24f : 1.04f;
+            if (badLeg != 0)
+            {
+                // Short stance on the injured side, with a much slower transfer.
+                pace = (run ? 1.25f : .78f) * (1 - .5f * badLeg * Mathf.Sin(phase));
+            }
+            float stride = badLeg != 0 ? .9f : run ? 2.02f : 1.31f;
+            speed = Mathf.MoveTowards(speed, pace, dt * 9);
+            float metres = Mathf.Min(speed * dt, Vector3.Distance(here, turn) / transform.lossyScale.z);
+            moving = navigation.Step(this, dir, metres * transform.lossyScale.z, ref doorTime);
+            stuck = moving ? 0 : stuck + dt;
+            if (moving) phase += metres * 2 * Mathf.PI / stride;
+            return false;
         }
 
         private void Turn(Vector3 direction, float dt)
         {
             if (direction.sqrMagnitude > .0001f)
                 transform.rotation = Quaternion.RotateTowards(transform.rotation, Quaternion.LookRotation(direction), 310 * dt);
-        }
-
-        // Bastion-17 guard.js, upright poses. All joints except the mask are in guard space.
-        private void Pose(float incline, float breath)
-        {
-            float rise = Mathf.Cos(phase) * walk, sway = Mathf.Sin(phase) * walk;
-            float hip = .919f - .039f * walk - .021f * Mathf.Abs(sway) - .03f * aim + .003f * breath;
-            float lean = .042f + .083f * walk + .067f * aim + .014f * breath - incline * .34f * aim;
-            jacket.localPosition = new Vector3(-.034f * rise, hip, -.036f * walk);
-            jacket.localRotation = Angles(lean, -.09f * sway + .059f * breath * (1 - aim), .024f * rise);
-            mask.localPosition = new Vector3(-.032f * aim, .607f - .016f * aim, .016f + .035f * aim);
-            mask.localRotation = Angles(-incline * .72f * aim - lean * .79f + .102f * aim,
-                -.084f * breath * (1 - aim), .095f * aim);
-            carbine.localPosition = Relative(jacket, new Vector3(-.118f + .006f * breath,
-                .447f + .177f * aim + .006f * breath - .014f * Mathf.Abs(sway), .321f + .035f * aim - .065f * recoil));
-            carbine.localRotation = Angles(-incline * aim + .38f * (1 - aim) + .026f * sway - .126f * recoil,
-                .57f * (1 - aim) + .013f * breath + .055f * rise, .08f * (1 - aim) + .039f * sway);
-            PoseSide(left, -1, -rise, -sway);
-            PoseSide(right, 1, rise, sway);
-        }
-
-        [System.Serializable]
-        private struct Limb
-        {
-            public Transform thigh, gaiter, boot, sleeve, cuff, glove;
-        }
-
-        private static Quaternion Angles(float pitch, float yaw, float roll) =>
-            Quaternion.Euler(new Vector3(pitch, yaw, roll) * Mathf.Rad2Deg);
-
-        private static Vector3 Relative(Transform part, Vector3 point) =>
-            part.localPosition + part.localRotation * point;
-
-        private void PoseSide(Limb limb, int side, float rise, float stride)
-        {
-            float lift = Mathf.Max(0, rise);
-            limb.boot.localPosition = new Vector3(side * (.139f + .047f * aim), .094f + .147f * lift,
-                side * (.064f + .05f * aim) * (1 - walk) + .309f * stride);
-            limb.boot.localRotation = Angles(-.34f * lift * Mathf.Clamp(stride * 2, -1, 1), side * .123f, 0);
-            Vector3 hip = Relative(jacket, new Vector3(.097f * side, -.008f, .012f + .036f * stride));
-            Bend(limb.thigh, limb.gaiter, hip, limb.boot.localPosition, new Vector3(side * .16f, 0, 1), .431f);
-
-            Vector3 grip = side > 0 ? new Vector3(.027f, -.098f, .128f) : new Vector3(-.027f, -.09f, -.054f);
-            limb.glove.localPosition = Relative(carbine, grip);
-            limb.glove.localRotation = carbine.localRotation;
-            Vector3 shoulder = Relative(jacket, new Vector3(side * .214f, .465f, .002f));
-            Bend(limb.sleeve, limb.cuff, shoulder, limb.glove.localPosition,
-                new Vector3(side * (.40f + .21f * aim), -1, -.46f), .319f);
-        }
-
-        // Equal-length two-link IK keeps soles on the floor and both hands on the grips.
-        private static void Bend(Transform upper, Transform lower, Vector3 a, Vector3 b, Vector3 pole, float length)
-        {
-            Vector3 line = b - a;
-            float height = Mathf.Sqrt(Mathf.Max(.000025f, length * length - line.sqrMagnitude * .25f));
-            Vector3 joint = (a + b) * .5f + Vector3.ProjectOnPlane(pole, line).normalized * height;
-            Section(upper, a, joint, length);
-            Section(lower, joint, b, length);
-        }
-
-        private static void Section(Transform part, Vector3 a, Vector3 b, float length)
-        {
-            part.localPosition = a;
-            part.localRotation = Quaternion.FromToRotation(Vector3.down, b - a);
-            part.localScale = new Vector3(1, (b - a).magnitude / length, 1);
         }
     }
 }

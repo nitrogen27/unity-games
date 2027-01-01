@@ -19,9 +19,12 @@ Shader "WolfMini/Bastion/Field Kit"
             #define FIELD_KIT_PACK_LINEAR
         #endif
 
+        float4 _WoundA, _WoundB;
+
         struct Input
         {
             float2 atlas;
+            float3 worldPos;
             half4 finish;
         };
 
@@ -53,6 +56,22 @@ Shader "WolfMini/Bastion/Field Kit"
             o.finish = Finish(cell.x + 8 * cell.y);
         }
 
+        // Object-space marks follow the joint, including the IK stretch.
+        void Stain(float3 p, float4 wound, inout half3 colour, inout half2 ms)
+        {
+            if (wound.w == 0) return;
+            float3 v = (p - wound.xyz) / max(.001, wound.w);
+            float d = length(v);
+            if (d > 1.35) return;
+            float3 grain = sin(v.zxy * 19 + cos(v.xyz * 11) * 2);
+            float edge = d + .115 * dot(grain, float3(1,.73,.68));
+            half wet = 1 - smoothstep(.49, 1.04, edge);
+            half3 red = half3(.136,.0014,.001) * (.66 + .19 * grain.x + .15 * grain.z);
+            red *= .18 + .82 * smoothstep(.095, .23, d);
+            colour = lerp(colour, red, wet);
+            ms = lerp(ms, half2(0, .41), wet);
+        }
+
         void surf(Input i, inout SurfaceOutputStandard o)
         {
             half3 c = tex2D(_MainTex, i.atlas).rgb;
@@ -62,6 +81,17 @@ Shader "WolfMini/Bastion/Field Kit"
             #endif
             half grey = dot(c, half3(.2126, .7152, .0722));
             c = min(.92, lerp(grey, c, i.finish.y) * i.finish.x);
+            if (_WoundA.w < 0)
+            {
+                c = half3(.095, .0011, .0008);
+                ms = half2(0, .47);
+            }
+            else if (_WoundA.w > 0)
+            {
+                float3 localPoint = mul(unity_WorldToObject, float4(i.worldPos, 1)).xyz;
+                Stain(localPoint, _WoundA, c, ms);
+                Stain(localPoint, _WoundB, c, ms);
+            }
             #if defined(UNITY_COLORSPACE_GAMMA) && !defined(FIELD_KIT_PACK_LINEAR)
                 c = LinearToGammaSpace(c);
             #endif

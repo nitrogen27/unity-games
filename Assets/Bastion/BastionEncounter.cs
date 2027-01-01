@@ -32,10 +32,14 @@ namespace HelloWorldRoom
             player = view.GetComponentInParent<SimpleFirstPersonController>();
             pistol.Equip(view);
             guards = GetComponentsInChildren<BastionGuard>();
+            var navigation = new BastionNavigation();
+            foreach (var guard in guards) guard.navigation = navigation;
             healthText = Health.ToString();
             ammoText = Ammo.ToString();
             useGUILayout = false;
         }
+
+        private void OnDestroy() => pistol?.Release();
 
         private void LateUpdate()
         {
@@ -47,7 +51,7 @@ namespace HelloWorldRoom
             Vector3 feet = player.transform.position;
             foreach (var guard in guards)
             {
-                if (!guard.isActiveAndEnabled || !guard.Tick(feet, Time.deltaTime)) continue;
+                if (!guard.isActiveAndEnabled || !guard.Tick(feet, Time.deltaTime, pistol)) continue;
                 // Non-lethal demo: no defeat or restart loop while inspecting the scene.
                 Health = Mathf.Max(1, Health - Random.Range(4, 9));
                 healthText = Health.ToString();
@@ -93,7 +97,7 @@ namespace HelloWorldRoom
             }
             --Ammo;
             ammoText = Ammo.ToString();
-            pistol.Fire(pickups);
+            pistol.Fire(pickups, guards);
         }
 
         private static void Fill(float x, float y, float w, float h, Color color)
