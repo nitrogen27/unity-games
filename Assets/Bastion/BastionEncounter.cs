@@ -16,8 +16,14 @@ namespace HelloWorldRoom
 
         [SerializeField] private Pickup[] pickups;
         [SerializeField] private BastionPistol pistol;
+        // Off: wounds stop at 1 health and nobody has to start again.
+        [SerializeField] private bool lethal = true;
         private SimpleFirstPersonController player;
         private BastionGuard[] guards;
+        private BastionSquad squad;
+        private Vector3 home;
+        private Quaternion homeTurn;
+        private float riseAt;
         private float hurtUntil, messageUntil;
         private string message;
         private GUIStyle digits, note;
@@ -30,10 +36,13 @@ namespace HelloWorldRoom
         {
             var view = Camera.main;
             player = view.GetComponentInParent<SimpleFirstPersonController>();
-            pistol.Equip(view);
+            pistol.Equip(view, transform);
             guards = GetComponentsInChildren<BastionGuard>();
-            var navigation = new BastionNavigation();
-            foreach (var guard in guards) guard.navigation = navigation;
+            var navigation = new BastionNavigation(System.Array.ConvertAll(guards, g => g.transform.position));
+            squad = new BastionSquad(guards, navigation);
+            foreach (var guard in guards) guard.Join(squad, navigation);
+            home = player.transform.position;
+            homeTurn = player.transform.rotation;
             healthText = Health.ToString();
             ammoText = Ammo.ToString();
             useGUILayout = false;
@@ -43,19 +52,33 @@ namespace HelloWorldRoom
 
         private void LateUpdate()
         {
+            if (riseAt > 0)
+            {
+                // Puts the flames out as well.
+                pistol.Draw();
+                squad.HoldDoors();
+                if (Time.time >= riseAt) Rise();
+                return;
+            }
             // The existing graphics panel disables the controller while open.
             bool playing = player && player.isActiveAndEnabled;
             if (pistol.WantsShot(playing)) Shoot();
             pistol.Draw();
             if (!playing) return;
             Vector3 feet = player.transform.position;
+            squad.Tick();
             foreach (var guard in guards)
             {
                 if (!guard.isActiveAndEnabled || !guard.Tick(feet, Time.deltaTime, pistol)) continue;
-                // Non-lethal demo: no defeat or restart loop while inspecting the scene.
-                Health = Mathf.Max(1, Health - Random.Range(4, 9));
+                // A round from across the hall grazes, one from arm's length does not.
+                float near = Vector3.Distance(guard.transform.position, feet);
+                float damage = Mathf.Lerp(18, 5, Mathf.InverseLerp(2.5f, 9, near)) * Random.Range(.8f, 1.2f);
+                Health = Mathf.Max(lethal ? 0 : 1, Health - Mathf.RoundToInt(damage));
                 healthText = Health.ToString();
                 hurtUntil = Time.time + .25f;
+                if (Health > 0) continue;
+                Fall();
+                return;
             }
 
             foreach (var item in pickups)
@@ -87,6 +110,30 @@ namespace HelloWorldRoom
             }
         }
 
+        private void Fall()
+        {
+            riseAt = Time.time + 3;
+            player.enabled = false;
+        }
+
+        // Up again where play began; the sentries go back to their rounds.
+        private void Rise()
+        {
+            riseAt = 0;
+            var capsule = player.GetComponent<CharacterController>();
+            capsule.enabled = false;
+            player.transform.SetPositionAndRotation(home, homeTurn);
+            capsule.enabled = true;
+            Physics.SyncTransforms();
+            player.enabled = true;
+            Health = 100;
+            Ammo = Mathf.Max(Ammo, 24);
+            healthText = Health.ToString();
+            ammoText = Ammo.ToString();
+            squad.Reset();
+            foreach (var guard in guards) guard.StartOver();
+        }
+
         private void Shoot()
         {
             if (Ammo <= 0)
@@ -108,7 +155,19 @@ namespace HelloWorldRoom
 
         private void OnGUI()
         {
-            if (Event.current.type != EventType.Repaint || !player || !player.enabled) return;
+            if (Event.current.type != EventType.Repaint || !player) return;
+            if (riseAt > 0)
+            {
+                Fill(0, 0, Screen.width, Screen.height, new Color(.16f, .01f, 0, .72f));
+                GUI.Label(new Rect(0, Screen.height * .5f - 40, Screen.width, 80), "Вы убиты",
+                    new GUIStyle(GUI.skin.label)
+                    {
+                        fontStyle = FontStyle.Bold, fontSize = 42, alignment = TextAnchor.MiddleCenter,
+                        normal = { textColor = new Color(1f, .9f, .82f) }
+                    });
+                return;
+            }
+            if (!player.enabled) return;
             digits ??= new GUIStyle(GUI.skin.label)
             {
                 fontStyle = FontStyle.Bold, fontSize = 21, alignment = TextAnchor.MiddleLeft,

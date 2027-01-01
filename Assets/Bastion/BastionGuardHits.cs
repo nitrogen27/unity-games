@@ -115,7 +115,12 @@ namespace HelloWorldRoom
             hurt = 1;
             cooldown = Mathf.Max(.64f, cooldown);
             burst = 0;
+            reaction = Time.time + .35f;
+            shove = transform.InverseTransformDirection((point - shooter).normalized);
+            flinch = 1;
             Remember(shooter);
+            awareness = 1;
+            squad.Report(this, known);
             switch (part.region)
             {
                 case Region.Head:
@@ -146,8 +151,7 @@ namespace HelloWorldRoom
             }
 
             // A wounded guard has to move even when no hard cover is in reach.
-            state = State.Engage;
-            SeekCover();
+            Retreat();
         }
 
         // Prefer falling toward the attacker, but keep the head and boots
@@ -161,8 +165,12 @@ namespace HelloWorldRoom
                 int step = (i + 1) / 2 * (i % 2 == 0 ? 1 : -1);
                 var candidate = Quaternion.Euler(0, 20 * step, 0) * facing;
                 Vector3 axis = candidate * Vector3.forward;
+                // Room for the head and boots, and beside him for arms and carbine.
+                Vector3 side = candidate * Vector3.right * .8f;
                 if (navigation.Clear(transform.position, transform.position - axis * 1.24f, false, .36f) &&
-                    navigation.Clear(transform.position, transform.position + axis * 1.19f, false, .36f))
+                    navigation.Clear(transform.position, transform.position + axis * 1.19f, false, .36f) &&
+                    (i > 7 || navigation.Clear(transform.position, transform.position + side, false, .2f) &&
+                        navigation.Clear(transform.position, transform.position - side, false, .2f)))
                     return candidate;
             }
             return facing;

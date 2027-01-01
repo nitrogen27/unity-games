@@ -32,6 +32,9 @@
 uint2 _RaySize;                 // full resolution
 uint _Samples, _Stride;
 float _Memory;                  // longest history in frames
+float _Settling;                // and where something moves
+float4 _Moved[16];              // spheres around what moved, w: radius
+uint _MovedCount;
 float2 _DepthScale;             // raw depth to one over metres
 float4x4 _Now, _Then;           // world to clip space, this and the previous frame
 float3 _EyeThen, _CornerThen, _AcrossThen, _UpwardThen;
@@ -125,7 +128,8 @@ Spot Look(Hit hit, float3 o, float3 d, float spread)
     float3 b = float3(1-hit.uv.x-hit.uv.y,hit.uv);
     Spot spot;
     spot.p = o+d*hit.t;
-    spot.n = normalize(b.x*UnpackDirection(asuint(k.p.w)) + b.y*UnpackDirection(asuint(k.e1.w)) + b.z*UnpackDirection(asuint(k.e2.w)));
+    float3 normal = b.x*UnpackDirection(asuint(k.p.w)) + b.y*UnpackDirection(asuint(k.e1.w)) + b.z*UnpackDirection(asuint(k.e2.w));
+    spot.n = normalize(mul(normal,hit.toMesh));
     if (dot(spot.n,d) > 0) spot.n = -spot.n;
     spot.kind = look.w;
     if ((look.w & 0xff) == 0xff) spot.colour = f16tof32(uint3(look.x, look.x >> 16, look.y));
@@ -368,15 +372,29 @@ bool Same(int2 px, float3 p, float3 n, float z)
     return inside && !Separated(Interior(then),Interior(p)) && abs(dot(n,then-p)) < .003+.003*z && dot(n,UnpackDirection(plane.y)) > .8;
 }
 
+// Longest history for light that travels from a to b. Short where something that
+// moved reaches that path.
+float Memory(float3 a, float3 b)
+{
+    float3 d = b-a;
+    [loop] for (uint i = 0; i < _MovedCount; ++i)
+    {
+        float3 at = _Moved[i].xyz-a, off = at - d*saturate(dot(at,d)/max(1e-6,dot(d,d)));
+        if (dot(off,off) < _Moved[i].w*_Moved[i].w) return min(_Memory,_Settling);
+    }
+    return _Memory;
+}
+
 [numthreads(8,8,1)] void ShadowHistory(int2 px : SV_DispatchThreadID)
 {
     if (any(px >= (int2)_RaySize)) return;
     uint2 plane = _RayPlanes[px];
-    float z = asfloat(plane.x);
+    float z = asfloat(plane.x), memory = _Memory;
     float4 now = _New0[px], past = 0;
     if (z < Outside)
     {
         float3 p = Position(px,z), n = UnpackDirection(plane.y);
+        memory = min(Memory(p,_Lamp.xyz), Memory(p,p+16*SunDirection()));
         float2 at = px + Motion(p);
         int2 corner = (int2)floor(at);
         float2 f = at-corner;
@@ -398,9 +416,9 @@ bool Same(int2 px, float3 p, float3 n, float z)
             sum = 1;
         }
         past = sum > 0 ? past/sum : 0;
-        if (_Memory < 32 && past.w > 0)
+        if (memory < 32 && past.w > 0)
         {
-            // The leaf is moving: history may not leave what is visible around.
+            // Something is moving: history may not leave what is visible around.
             float2 mean = 0, square = 0;
             for (uint i = 0; i < 25; ++i)
             {
@@ -412,7 +430,7 @@ bool Same(int2 px, float3 p, float3 n, float z)
             past.xy = clamp(past.xy,mean-s,mean+s);
         }
     }
-    float age = min(past.w+1, _Memory < 32 ? 8 : _Memory);
+    float age = min(past.w+1, memory < 32 ? 8 : memory);
     float4 result = lerp(past,now,1/age);
     // Width of the penumbra, known only from the blocked rays.
     result.z = now.z > 0 ? (past.z > 0 ? lerp(past.z,now.z,max(.1,1/age)) : now.z) : past.z;
@@ -575,11 +593,12 @@ bool HasEmitter(float3 p)
     int2 px = cell*2;
     if (any(px >= (int2)_RaySize)) return;
     uint2 plane = _RayPlanes[px];
-    float z = asfloat(plane.x);
+    float z = asfloat(plane.x), memory = _Memory;
     float4 light = 0, moment = 0;
     if (z < Outside && HasEmitter(Position(px,z)))
     {
         float3 p = Position(px,z), n = UnpackDirection(plane.y);
+        memory = Memory(p,p);
         float2 at = cell + .5*Motion(p), f = frac(at);
         int2 corner = (int2)floor(at);
         float sum = 0;
@@ -603,9 +622,9 @@ bool HasEmitter(float3 p)
         }
         light = sum > 0 ? light/sum : 0;
         moment = sum > 0 ? moment/sum : 0;
-        if (_Memory < 32 && moment.w > 0)
+        if (memory < 32 && moment.w > 0)
         {
-            // The leaf is moving, see ShadowHistory.
+            // Something is moving, see ShadowHistory.
             float mean = 0, square = 0;
             for (k = 0; k < 25; ++k)
             {
@@ -617,7 +636,7 @@ bool HasEmitter(float3 p)
             light.a = clamp(light.a,mean-s,mean+s);
         }
     }
-    float age = min(moment.w+1,_Memory);
+    float age = min(moment.w+1,memory);
     _Out0[cell] = Rounded(lerp(light,_New0[cell],1/age), cell);
     _Out1[cell] = Rounded(float4(lerp(moment.xyz,_New1[cell].xyz,1/age),age), cell);
 }
@@ -774,7 +793,9 @@ static const float Dull = .65;
         now *= min(1, usual*limit/max(1e-6,Luminance(now)));
         // Rays that do not fit this relief count less. A blurred reflection changes
         // less with the point of view.
-        float trust = saturate(weight), age = min(past.w+trust, _Memory < 32 ? 12 : lerp(256,16+160*rough,saturate(4*length(shift))));
+        // The path of the reflection, to where it comes from.
+        float memory = Memory(p, p + reflect(-v,relief)*depth);
+        float trust = saturate(weight), age = min(past.w+trust, memory < 32 ? 12 : lerp(256,16+160*rough,saturate(4*length(shift))));
         result = float4(lerp(past.rgb, now, trust/max(1e-3,max(trust,age))), age);
     }
     _Out0[px] = Rounded(result,px);

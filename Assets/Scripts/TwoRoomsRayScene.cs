@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 
 namespace HelloWorldRoom
 {
-    // Triangles of the rooms, the lantern and the sliding leaf for
+    // Triangles of the rooms, the lantern, the sliding leaf and the movers for
     // TwoRoomsRays.cginc. Graphics cards with ray tracing units get them as an
     // acceleration structure. For the others every group has a bounding volume
     // hierarchy, split with a binned surface area heuristic.
@@ -28,6 +28,22 @@ namespace HelloWorldRoom
         [StructLayout(LayoutKind.Sequential)]
         private struct Look { public uint uv0, uv1, uv2, kind; }
 
+        // A renderer that walks, spins, breaks or is picked up. Its triangles stay
+        // in the coordinates of its mesh and only its place changes.
+        private sealed class Mover
+        {
+            public MeshRenderer renderer;
+            public int root, instance;
+            public bool shown;
+            public Matrix4x4 place;
+            public Bounds bounds;
+        }
+
+        // A mover for the compute shader: world to mesh by rows, its bounds in
+        // the world and the first node of its hierarchy.
+        [StructLayout(LayoutKind.Sequential)]
+        private struct Placed { public Vector4 x, y, z; public Vector3 low; public int root; public Vector3 high; public int unused; }
+
         private const uint Plain = 255, Lantern = 256, Glass = 512, Pendant = 1024;
         // Depth: the stack in TwoRoomsRays.cginc.
         private const int Bins = 16, LeafSize = 4, Depth = 32;
@@ -42,6 +58,16 @@ namespace HelloWorldRoom
         private Vector3[] low, high;
         private int[] order;
         private int sliding, windowSliding;
+        private readonly List<Mover> movers = new List<Mover>();
+        private readonly Placed[] placed;
+        private readonly Bounds[] around = new Bounds[16];
+
+        // The movers that are drawn in this frame, for the compute shader.
+        public GraphicsBuffer Movers { get; }
+        public int MoverCount { get; private set; }
+        // Spheres around what moved since the last frame, w: radius.
+        public Vector4[] Moved { get; } = new Vector4[16];
+        public int MovedCount { get; private set; }
 
         // Materials with a texture, the index is the layer of the colour array.
         public IReadOnlyList<Material> Materials => materials;
@@ -52,7 +78,8 @@ namespace HelloWorldRoom
         public int LanternRoot { get; }
         public int LeafRoot { get; }
 
-        public TwoRoomsRayScene(IEnumerable<MeshRenderer> renderers, Transform leaf, Transform windowLeaf, Renderer lantern, bool hardware)
+        public TwoRoomsRayScene(IEnumerable<MeshRenderer> renderers, IEnumerable<MeshRenderer> moving, Transform leaf,
+            Transform windowLeaf, Renderer lantern, bool hardware)
         {
             var rooms = new List<MeshRenderer>();
             var lamp = new List<MeshRenderer>();
@@ -69,9 +96,12 @@ namespace HelloWorldRoom
                 Hardware = new RayTracingAccelerationStructure(new RayTracingAccelerationStructure.Settings(
                     RayTracingAccelerationStructure.ManagementMode.Manual,
                     RayTracingAccelerationStructure.RayTracingModeMask.Everything, ~0));
-            Add(rooms, Vector3.zero, 1);
-            LanternRoot = Add(lamp, Vector3.zero, 2);
-            LeafRoot = Add(door, Vector3.left * leaf.localPosition.x, 1, true);
+            Fixed(rooms, Vector3.zero, 1);
+            LanternRoot = Fixed(lamp, Vector3.zero, 2);
+            LeafRoot = Fixed(door, Vector3.left * leaf.localPosition.x, 1, true);
+            AddMovers(moving);
+            placed = new Placed[Mathf.Max(1, movers.Count)];
+            if (Hardware == null) Movers = new GraphicsBuffer(GraphicsBuffer.Target.Structured, placed.Length, Marshal.SizeOf<Placed>());
 
             Nodes = Upload(nodes);
             Triangles = Upload(triangles);
@@ -83,17 +113,118 @@ namespace HelloWorldRoom
             Nodes.Dispose();
             Triangles.Dispose();
             Looks.Dispose();
+            Movers?.Dispose();
             Hardware?.Dispose();
             foreach (var mesh in meshes) UnityEngine.Object.Destroy(mesh);
         }
 
-        // Only for the acceleration structure. The compute shader moves the rays.
-        public void Slide(CommandBuffer commands, Vector2 shift)
+        // Puts the movers, and the leaves in the acceleration structure, where
+        // this frame draws them. The compute shader moves its rays to the leaves
+        // itself. True when a mover appeared or vanished: the light gathered
+        // before does not hold any more.
+        public bool Place(CommandBuffer commands, Vector2 shift)
         {
-            if (Hardware == null) return;
+            bool changed = false;
+            int stirred = 0;
+            MoverCount = 0;
+            foreach (var mover in movers)
+            {
+                bool shown = Shown(mover.renderer);
+                if (shown != mover.shown)
+                {
+                    changed = true;
+                    Hardware?.UpdateInstanceMask(mover.instance, shown ? 1u : 0);
+                }
+                if (shown)
+                {
+                    var place = mover.renderer.localToWorldMatrix;
+                    if (!mover.shown || !place.Equals(mover.place))
+                    {
+                        var bounds = mover.renderer.bounds;
+                        if (mover.shown) Stir(mover.bounds, ref stirred);
+                        Stir(bounds, ref stirred);
+                        mover.place = place;
+                        mover.bounds = bounds;
+                        Hardware?.UpdateInstanceTransform(mover.instance, place);
+                    }
+                    if (Hardware == null)
+                    {
+                        var back = place.inverse;
+                        placed[MoverCount++] = new Placed
+                        {
+                            x = back.GetRow(0), y = back.GetRow(1), z = back.GetRow(2),
+                            low = mover.bounds.min, root = mover.root, high = mover.bounds.max
+                        };
+                    }
+                }
+                mover.shown = shown;
+            }
+            MovedCount = stirred;
+            for (int i = 0; i < stirred; ++i)
+            {
+                Vector3 c = around[i].center;
+                Moved[i] = new Vector4(c.x, c.y, c.z, around[i].extents.magnitude + .3f);
+            }
+
+            if (Hardware == null)
+            {
+                if (MoverCount > 0) commands.SetBufferData(Movers, placed, 0, 0, MoverCount);
+                return changed;
+            }
             Hardware.UpdateInstanceTransform(sliding, Matrix4x4.Translate(Vector3.right * shift.x));
             Hardware.UpdateInstanceTransform(windowSliding, Matrix4x4.Translate(new Vector3(shift.y, 0, 8.18f)));
             commands.BuildRayTracingAccelerationStructure(Hardware);
+            return changed;
+        }
+
+        private static bool Shown(Renderer renderer) => renderer && renderer.enabled && renderer.gameObject.activeInHierarchy;
+
+        // The parts of one body fall into one box.
+        private void Stir(Bounds box, ref int count)
+        {
+            for (int i = 0; i < count; ++i)
+                if (around[i].SqrDistance(box.center) < 1) { around[i].Encapsulate(box); return; }
+            if (count < around.Length) around[count++] = box;
+            else around[count - 1].Encapsulate(box);
+        }
+
+        // Equal meshes with equal materials share one hierarchy.
+        private void AddMovers(IEnumerable<MeshRenderer> moving)
+        {
+            var shapes = new Dictionary<(Mesh, Material), (int root, int first, Mesh shell)>();
+            var one = new List<MeshRenderer>(1) { null };
+            foreach (var renderer in moving)
+            {
+                var key = (renderer.GetComponent<MeshFilter>().sharedMesh, renderer.sharedMaterial);
+                if (!shapes.TryGetValue(key, out var shape))
+                {
+                    one[0] = renderer;
+                    shape.first = triangles.Count;
+                    shape.root = Add(one, Vector3.zero, 1, true);
+                    shape.shell = Hardware != null ? Shell(shape.first, triangles.Count - shape.first) : null;
+                    shapes.Add(key, shape);
+                }
+                var mover = new Mover
+                {
+                    renderer = renderer, root = shape.root, shown = Shown(renderer),
+                    place = renderer.localToWorldMatrix, bounds = renderer.bounds
+                };
+                if (shape.shell) mover.instance = Instance(shape.shell, shape.first, mover.shown ? 1u : 0, mover.place);
+                movers.Add(mover);
+            }
+        }
+
+        // Walls, lantern and leaf, in the coordinates of the world.
+        private int Fixed(List<MeshRenderer> renderers, Vector3 shift, uint mask, bool movable = false)
+        {
+            int first = triangles.Count, root = Add(renderers, shift, mask, false);
+            if (Hardware == null || triangles.Count == first) return root;
+            var shell = Shell(first, triangles.Count - first);
+            int instance = Instance(shell, first, mask, Matrix4x4.identity);
+            if (!movable) return root;
+            sliding = instance;
+            windowSliding = Instance(shell, first, mask, Matrix4x4.identity);
+            return root;
         }
 
         private static GraphicsBuffer Upload<T>(List<T> data) where T : struct
@@ -105,10 +236,12 @@ namespace HelloWorldRoom
             return buffer;
         }
 
-        private int Add(List<MeshRenderer> renderers, Vector3 shift, uint mask, bool movable = false)
+        // A hierarchy over the renderers, in the coordinates of their meshes when local.
+        private int Add(List<MeshRenderer> renderers, Vector3 shift, uint mask, bool local)
         {
             var source = new List<(Triangle shape, Look look)>();
-            foreach (var renderer in renderers) Read(renderer, shift, mask == 2, source);
+            foreach (var renderer in renderers)
+                Read(renderer, local ? Matrix4x4.identity : renderer.transform.localToWorldMatrix, shift, mask == 2, source);
 
             int count = source.Count, root = nodes.Count, first = triangles.Count;
             low = new Vector3[count];
@@ -127,14 +260,13 @@ namespace HelloWorldRoom
                 triangles.Add(source[i].shape);
                 looks.Add(source[i].look);
             }
-            if (Hardware != null && count > 0) Instance(first, count, mask, movable);
             low = high = null;
             order = null;
             return root;
         }
 
         // The same triangles in the same order, so both ways share the shading.
-        private void Instance(int first, int count, uint mask, bool movable)
+        private Mesh Shell(int first, int count)
         {
             var corners = new Vector3[count * 3];
             var index = new int[count * 3];
@@ -148,22 +280,24 @@ namespace HelloWorldRoom
             for (int i = 0; i < index.Length; ++i) index[i] = i;
             var mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave, indexFormat = IndexFormat.UInt32, vertices = corners, triangles = index };
             meshes.Add(mesh);
-            var config = new RayTracingMeshInstanceConfig(mesh, 0, null)
+            return mesh;
+        }
+
+        // The id of an instance is the first triangle of its group.
+        private int Instance(Mesh shell, int first, uint mask, Matrix4x4 place)
+        {
+            var config = new RayTracingMeshInstanceConfig(shell, 0, null)
             {
                 mask = mask,
                 enableTriangleCulling = false,
                 subMeshFlags = RayTracingSubMeshFlags.Enabled | RayTracingSubMeshFlags.ClosestHitOnly
             };
-            int instance = Hardware.AddInstance(config, Matrix4x4.identity, null, (uint)first);
-            if (!movable) return;
-            sliding = instance;
-            windowSliding = Hardware.AddInstance(config, Matrix4x4.identity, null, (uint)first);
+            return Hardware.AddInstance(config, place, null, (uint)first);
         }
 
-        private void Read(MeshRenderer renderer, Vector3 shift, bool lantern, List<(Triangle, Look)> source)
+        private void Read(MeshRenderer renderer, Matrix4x4 toWorld, Vector3 shift, bool lantern, List<(Triangle, Look)> source)
         {
             var mesh = renderer.GetComponent<MeshFilter>().sharedMesh;
-            var toWorld = renderer.transform.localToWorldMatrix;
             var toNormal = toWorld.inverse.transpose;
             var positions = new List<Vector3>();
             var normals = new List<Vector3>();

@@ -81,6 +81,15 @@ namespace HelloWorldRoom
             Open();
         }
 
+        // Somebody is standing in it: do not shut on them.
+        public void HoldOpen()
+        {
+            Initialize();
+            if (transform.position == closedPosition) return;
+            if (closeAt < 0f) Use();
+            else closeAt = Mathf.Max(closeAt, Time.time + 0.6f);
+        }
+
         public void Unlock()
         {
             locked = false;

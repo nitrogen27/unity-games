@@ -150,7 +150,7 @@ namespace HelloWorldRoom
             if (colours) Destroy(colours);
         }
 
-        // The geometry is read once. Later both leaves move independently.
+        // The geometry is read once. Later both leaves and the movers change places.
         private void Load()
         {
             // The compute shader alone is left for checks without such a card,
@@ -163,12 +163,17 @@ namespace HelloWorldRoom
             }
             if (!hardware) tracer.DisableKeyword(Units);
 
-            var readable = FindObjectsByType<MeshRenderer>().Where(r => r.enabled && r.gameObject.scene == gameObject.scene &&
-                r.sharedMaterial && r.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
+            // What the encounter draws walks, spins, breaks or is picked up.
+            var movers = FindObjectsByType<BastionEncounter>()
+                .SelectMany(encounter => encounter.GetComponentsInChildren<MeshRenderer>(true)).ToHashSet();
+            var readable = FindObjectsByType<MeshRenderer>()
+                .Where(r => r.enabled && r.gameObject.scene == gameObject.scene && !movers.Contains(r)).Concat(movers)
+                .Where(r => r.sharedMaterial && r.TryGetComponent(out MeshFilter filter) && filter.sharedMesh)
                 .ToLookup(r => r.GetComponent<MeshFilter>().sharedMesh.isReadable);
             foreach (var renderer in readable[false])
                 Debug.LogWarning("Rays pass through " + renderer.name + ". Its mesh needs Read/Write in the import settings.", renderer);
-            scene = new TwoRoomsRayScene(readable[true], lighting.Leaf, lighting.WindowLeaf, lighting.Fixture, hardware);
+            scene = new TwoRoomsRayScene(readable[true].Where(r => !movers.Contains(r)), readable[true].Where(movers.Contains),
+                lighting.Leaf, lighting.WindowLeaf, lighting.Fixture, hardware);
             photons = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 2 * Photons + 1, 32);
 
             colours = new RenderTexture(ColourSize, ColourSize, 0, GraphicsFormat.B10G11R11_UFloatPack32)
@@ -273,9 +278,15 @@ namespace HelloWorldRoom
             commands.SetComputeMatrixParam(tracer, "_LampSpace", block.GetMatrix("_LampSpace"));
             commands.SetComputeVectorParam(tracer, "_TwoRoomsDoors", shift);
             commands.SetComputeFloatParam(tracer, "_PatchInset", block.GetFloat("_PatchInset"));
-            // Discard indirect and mirror history the instant either leaf seals its opening.
+            // Discard indirect and mirror history the instant either leaf seals its opening,
+            // or something is destroyed or picked up. Where a body only moves, the
+            // shaders shorten the history of the pixels around its light paths.
+            bool changed = scene.Place(commands, shift);
             bool sealedDoor = (shift.x <= 0 && shiftThen.x > 0) || (shift.y <= 0 && shiftThen.y > 0);
-            commands.SetComputeFloatParam(tracer, "_Memory", !same || sealedDoor ? 1 : shift != shiftThen ? Settling : Settled);
+            commands.SetComputeFloatParam(tracer, "_Memory", !same || sealedDoor || changed ? 1 : shift != shiftThen ? Settling : Settled);
+            commands.SetComputeFloatParam(tracer, "_Settling", Settling);
+            commands.SetComputeVectorArrayParam(tracer, "_Moved", scene.Moved);
+            commands.SetComputeIntParam(tracer, "_MovedCount", scene.MovedCount);
             shiftThen = shift;
 
             // Rays through the pixel centres, with the jitter of the TAA.
@@ -308,7 +319,6 @@ namespace HelloWorldRoom
             commands.SetGlobalInt("_RayFrame", frame);
             frame = (frame + 1) & 1023;
             commands.SetComputeIntParam(tracer, "_Samples", samples);
-            scene.Slide(commands, shift);
 
             turn = 1 - turn;
             var plane = planes[turn];
@@ -364,6 +374,8 @@ namespace HelloWorldRoom
             {
                 commands.SetComputeBufferParam(tracer, kernel, "_RayNodes", scene.Nodes);
                 commands.SetComputeIntParams(tracer, "_RayRoots", scene.LanternRoot, scene.LeafRoot);
+                commands.SetComputeBufferParam(tracer, kernel, "_RayMovers", scene.Movers);
+                commands.SetComputeIntParam(tracer, "_RayMoverCount", scene.MoverCount);
             }
             commands.SetComputeBufferParam(tracer, kernel, "_RayTriangles", scene.Triangles);
             commands.SetComputeBufferParam(tracer, kernel, "_RayLooks", scene.Looks);

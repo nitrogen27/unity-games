@@ -130,8 +130,12 @@ struct Hit
     float t;
     float2 uv;
     uint id;
+    // World to the coordinates of the triangle, for its normal. The movers keep
+    // theirs in the coordinates of their meshes.
+    float3x3 toMesh;
 };
 static const uint Miss = 0xffffffff;
+static const float3x3 Unmoved = float3x3(1,0,0, 0,1,0, 0,0,1);
 
 #if defined(TWO_ROOMS_RTX)
 
@@ -155,6 +159,8 @@ Hit Trace(float3 o, float3 d, float reach, bool any, bool lantern)
     hit.uv = found ? query.CommittedTriangleBarycentrics() : 0;
     // The instance number is the first triangle of the group.
     hit.id = found ? query.CommittedInstanceID() + query.CommittedPrimitiveIndex() : Miss;
+    hit.toMesh = Unmoved;
+    if (found) hit.toMesh = (float3x3)query.CommittedWorldToObject3x4();
     return hit;
 }
 
@@ -224,17 +230,40 @@ void Traverse(uint node, float3 o, float3 d, bool any, inout Hit hit)
     }
 }
 
+// Rows from the world to the mesh, bounds in the world, first node.
+struct RayMover { float4 x, y, z; float3 low; uint root; float3 high; uint unused; };
+StructuredBuffer<RayMover> _RayMovers;
+uint _RayMoverCount;
+
+void Movers(float3 o, float3 d, bool any, inout Hit hit)
+{
+    float3 inv = 1/(abs(d) < 1e-7 ? 1e-7 : d);
+    [loop] for (uint i = 0; i < _RayMoverCount && !(any && hit.id != Miss); ++i)
+    {
+        RayMover m = _RayMovers[i];
+        float near, reach = hit.t;
+        if (!Slab(m.low,m.high,o,inv,reach,near)) continue;
+        // The direction stays as long as it comes out, so t stays in world metres.
+        float3x3 toMesh = float3x3(m.x.xyz,m.y.xyz,m.z.xyz);
+        Traverse(m.root, mul(toMesh,o)+float3(m.x.w,m.y.w,m.z.w), mul(toMesh,d), any, hit);
+        if (hit.t < reach) hit.toMesh = toMesh;
+    }
+}
+
 Hit Trace(float3 o, float3 d, float reach, bool any, bool lantern)
 {
     Hit hit;
     hit.t = reach;
     hit.uv = 0;
     hit.id = Miss;
+    hit.toMesh = Unmoved;
     Traverse(0,o,d,any,hit);
     // Both instances share one leaf hierarchy in closed entry coordinates.
     if (!any || hit.id == Miss) Traverse(_RayRoots.y,o-float3(_TwoRoomsDoors.x,0,0),d,any,hit);
     if (!any || hit.id == Miss) Traverse(_RayRoots.y,o-float3(_TwoRoomsDoors.y,0,WindowDoorZ),d,any,hit);
     if (lantern) Traverse(_RayRoots.x,o,d,any,hit);
+    // Last: only their hits need the matrix.
+    Movers(o,d,any,hit);
     return hit;
 }
 

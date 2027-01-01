@@ -107,6 +107,11 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
             #endif
             #include "TwoRoomsLampLight.cginc"
 
+            // A muzzle flash of BastionPistol is a point light told from the lamp by
+            // its range. Its flame is small and has no fitting around it.
+            static const float FlameRange = 8;
+            static const float2 FlameSize = float2(.03,.03);
+
             half4 CalculateLight(unity_v2f_deferred i)
             {
                 float3 p, l, s;
@@ -149,16 +154,21 @@ Shader "Hidden/Wolf/Two Rooms Deferred"
                     float3 vec = p - _LightPos.xyz;
                     float r2 = max(1e-4,dot(vec,vec)), dist = sqrt(r2);
                     l = -vec / dist;
-                    atten = visible * LampFalloff(r2,_LightPos.w) * smoothstep(.27,.37,dist);
+                    bool flame = abs(_LightPos.w*FlameRange*FlameRange - 1) < .001;
+                    float2 glass = flame ? FlameSize : LampSize;
+                    // A flame is softened up close, so the weapon beside it does
+                    // not burn out. The lamp does not light its own fitting.
+                    atten = visible * (flame ? LampFalloff(max(r2,.16),_LightPos.w)
+                        : LampFalloff(r2,_LightPos.w) * smoothstep(.27,.37,dist));
                     #if defined(POINT_COOKIE)
                         atten *= texCUBElod(_LightTexture0, float4(mul(unity_WorldToLight,float4(p,1)).xyz,0)).w;
                     #endif
                     #if defined(TWO_ROOMS_RAYS) && defined(POINT_COOKIE)
                         atten *= _RayShadow[uint2(i.pos.xy)].x;
                     #elif defined(LAMP_SHADOW)
-                        atten *= dot(n,l) > -.2 ? LampShadow(vec, dist, n, Grain(i.pos.xy), LampSize, .7, 0) : 0;
+                        atten *= dot(n,l) > -.2 ? LampShadow(vec, dist, n, Grain(i.pos.xy), glass, flame ? .2 : .7, 0) : 0;
                     #endif
-                    s = SphereHighlight(vec, dist, n, v, perceptual, LampSize.x, energy);
+                    s = SphereHighlight(vec, dist, n, v, perceptual, glass.x, energy);
                 #endif
 
                 ns = saturate(dot(n,s));

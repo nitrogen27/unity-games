@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -30,10 +31,18 @@ namespace HelloWorldRoom
         private Vector3 previousPosition;
         private Transform falling;
         private float velocity;
+        // The flame at a muzzle is a real source for the frames it burns. Unity's
+        // deferred pass lights and shadows it, TwoRoomsDeferred.shader knows it by
+        // this range.
+        private const float FlameRange = 8, FlameStrength = 3;
+        private readonly List<Light> flames = new List<Light>();
+        private Transform owner;
+        private int burning;
 
-        public void Equip(Camera camera)
+        public void Equip(Camera camera, Transform encounter)
         {
             view = camera;
+            owner = encounter;
             blood = new BastionBlood();
             previousPosition = camera.transform.position;
             sound = camera.gameObject.AddComponent<AudioSource>();
@@ -59,10 +68,44 @@ namespace HelloWorldRoom
 
         public void Drip(Vector3 origin) => blood.Drip(origin);
 
+        // Where a sentry's round ends up when it does not end in the player.
+        public void Strike(RaycastHit hit)
+        {
+            var kind = BastionFragments.Kind.Metal;
+            foreach (var prop in props)
+                if (prop.body == hit.collider) kind = prop.cot ? BastionFragments.Kind.Bed : BastionFragments.Kind.Wood;
+            fragments.Chips(hit.point, hit.normal, kind);
+            AudioSource.PlayClipAtPoint(impact, hit.point, .22f);
+        }
+
         public void Muzzle(Vector3 origin, Quaternion rotation)
         {
             var render = new RenderParams(flash) { camera = view, shadowCastingMode = ShadowCastingMode.Off };
             Graphics.RenderMesh(render, flare, 0, Matrix4x4.TRS(origin, rotation, Vector3.one * 1.38f));
+            Burn(origin, 1);
+        }
+
+        // One light for each flame of this frame, Draw puts them all out first.
+        private void Burn(Vector3 origin, float strength)
+        {
+            if (burning == flames.Count)
+            {
+                var made = new GameObject("Muzzle flash (runtime)").AddComponent<Light>();
+                made.transform.SetParent(owner, false);
+                made.type = LightType.Point;
+                made.color = new Color(1, .64f, .32f);
+                made.range = FlameRange;
+                made.shadows = LightShadows.Soft;
+                made.shadowBias = .014f;
+                made.shadowNormalBias = .14f;
+                made.shadowNearPlane = .1f;
+                made.shadowCustomResolution = 512;
+                flames.Add(made);
+            }
+            var flame = flames[burning++];
+            flame.transform.position = origin;
+            flame.intensity = FlameStrength * strength;
+            flame.enabled = true;
         }
 
         public void Fire(BastionEncounter.Pickup[] pickups, BastionGuard[] guards)
@@ -158,6 +201,8 @@ namespace HelloWorldRoom
 
         public void Draw()
         {
+            foreach (var flame in flames) flame.enabled = false;
+            burning = 0;
             float dt = Time.deltaTime;
             if (falling)
             {
@@ -196,6 +241,7 @@ namespace HelloWorldRoom
                 var burst = Matrix4x4.TRS(new Vector3(0, .032f, .169f),
                     Quaternion.Euler(0, 0, fired * 137f), Vector3.one * (1 - 10 * age));
                 Graphics.RenderMesh(render, flare, 0, pose * burst);
+                Burn(pose.MultiplyPoint3x4(new Vector3(0, .032f, .169f)), 1 - 10 * age);
             }
         }
 
