@@ -22,7 +22,7 @@ namespace HelloWorldRoom
         private int waypoint, rounds = 12, burst, burstLength = 3, bursts;
         private float wait, since, phaseUntil, rise, sweep, cooldown, reaction;
         private float reload, steady, obstructed, blocked, flashUntil, signalled = -100;
-        private bool up, bolting;
+        private bool up, bolting, bleeding;
 
         // What the body should be doing this frame.
         private Vector3 focus;
@@ -74,6 +74,12 @@ namespace HelloWorldRoom
             {
                 lastDrop = Time.time + (grounded ? .62f : .44f);
                 pistol.Drip((badLeg == 0 ? jacket : badLeg < 0 ? left.thigh : right.thigh).position);
+            }
+            // Once it lies still the floor under its chest begins to fill.
+            if (fall >= 1 && !bleeding)
+            {
+                bleeding = true;
+                pistol.Bleed(jacket.TransformPoint(0, .3f, -.05f), transform.position.y);
             }
             bool landed = health > 0 && Shoot(feet, pistol);
             if (Time.time < flashUntil) pistol.Muzzle(carbine.TransformPoint(0, 0, .457f), carbine.rotation);

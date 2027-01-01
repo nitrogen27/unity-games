@@ -5,7 +5,7 @@ using UnityEngine.Rendering;
 namespace HelloWorldRoom
 {
     // Owned by the TwoRooms encounter. The view model is drawn only for the player,
-    // with the same opaque material as the guards and no collider or shadow caster.
+    // with its own baked skin on the guards' shader, no collider and no shadow caster.
     [System.Serializable]
     internal sealed class BastionPistol
     {
@@ -20,10 +20,13 @@ namespace HelloWorldRoom
 
         [SerializeField] private Mesh receiver, slide, flare;
         [SerializeField] private Material finish, flash;
+        [SerializeField] private Material skin;    // the hand and the sidearm
+        [SerializeField] private Material gore, liquid, haze;    // blood marks, drops and mist
         [SerializeField] private AudioClip shot, impact, crash;
         [SerializeField] private Prop[] props;
         [SerializeField] private BastionFragments fragments;
         private BastionBlood blood;
+        private MaterialPropertyBlock unhurt;
         private AudioSource sound;
         private Camera view;
         private float fired = -1, stride, sway;
@@ -43,7 +46,15 @@ namespace HelloWorldRoom
         {
             view = camera;
             owner = encounter;
-            blood = new BastionBlood();
+            blood = new BastionBlood(gore, liquid, haze);
+            // The sentries' shader takes wounds from a property block. Where no
+            // block sets them there must be none, the player's own hand included.
+            var none = new Vector4[4];
+            Shader.SetGlobalVectorArray("_Wounds", none);
+            Shader.SetGlobalVectorArray("_Opened", none);
+            unhurt = new MaterialPropertyBlock();
+            unhurt.SetVectorArray("_Wounds", none);
+            unhurt.SetVectorArray("_Opened", none);
             previousPosition = camera.transform.position;
             sound = camera.gameObject.AddComponent<AudioSource>();
             sound.playOnAwake = false;
@@ -67,6 +78,8 @@ namespace HelloWorldRoom
         public void Report(AudioSource source) => source.PlayOneShot(shot, .38f);
 
         public void Drip(Vector3 origin) => blood.Drip(origin);
+
+        public void Bleed(Vector3 body, float ground) => blood.Pool(body, ground);
 
         // Where a sentry's round ends up when it does not end in the player.
         public void Strike(RaycastHit hit)
@@ -165,8 +178,8 @@ namespace HelloWorldRoom
             {
                 struck = enemy = true;
                 Vector3 point = ray.GetPoint(nearest);
-                victim.TakeHit(part, point, ray.origin);
-                blood.Spray(point, ray.direction);
+                Vector3 exit = victim.TakeHit(part, point, ray.origin);
+                blood.Spray(point, exit, ray.direction, part.region == BastionGuard.Region.Head);
                 sound.PlayOneShot(impact, .14f);
                 return;
             }
@@ -218,7 +231,7 @@ namespace HelloWorldRoom
                 camera = view, shadowCastingMode = ShadowCastingMode.Off, receiveShadows = true
             };
             fragments.Tick(render, dt);
-            blood.Draw(render, dt);
+            blood.Draw(view, dt);
             Transform t = view.transform;
             var move = t.position - previousPosition;
             previousPosition = t.position;
@@ -233,8 +246,11 @@ namespace HelloWorldRoom
             // Keep the near model inside the controller radius even against a door.
             var pose = Matrix4x4.TRS(t.position, t.rotation, Vector3.one * .39f)
                 * Matrix4x4.TRS(pos, Quaternion.Euler(-7 - 12 * kick, -12, -4 - 3 * kick), Vector3.one);
-            Graphics.RenderMesh(render, receiver, 0, pose);
-            Graphics.RenderMesh(render, slide, 0, pose * Matrix4x4.Translate(Vector3.back * (.033f * Mathf.Clamp01(1 - age / .09f))));
+            var held = render;
+            held.material = skin;
+            held.matProps = unhurt;
+            Graphics.RenderMesh(held, receiver, 0, pose);
+            Graphics.RenderMesh(held, slide, 0, pose * Matrix4x4.Translate(Vector3.back * (.033f * Mathf.Clamp01(1 - age / .09f))));
             if (age < .055f)
             {
                 render.material = flash;

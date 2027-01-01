@@ -15,7 +15,9 @@ namespace HelloWorldRoom
             private readonly Bounds bounds;
             private readonly Vector3[] vertices;
             private readonly int[] indices;
-            private Vector4 first;
+            // Where it has been hit, in its own space, and when.
+            private readonly Vector4[] wounds = new Vector4[4], opened = new Vector4[4];
+            private int next;
 
             public Part(Transform bone, Region region)
             {
@@ -29,7 +31,10 @@ namespace HelloWorldRoom
 
             // Do the triangle test only on a click and only inside the local
             // bounds. Keep the unnormalised direction for world-space distance.
-            public bool Trace(Ray shot, ref float nearest)
+            public bool Trace(Ray shot, ref float nearest) => Cross(shot, false, ref nearest);
+
+            // The nearest triangle short of `distance`, or the farthest past it.
+            private bool Cross(Ray shot, bool farthest, ref float distance)
             {
                 Matrix4x4 inverse = renderer.transform.worldToLocalMatrix;
                 var origin = inverse.MultiplyPoint3x4(shot.origin);
@@ -51,24 +56,40 @@ namespace HelloWorldRoom
                     float v = Vector3.Dot(dir, q) / det;
                     if (v < 0 || u + v > 1) continue;
                     float t = Vector3.Dot(ac, q) / det;
-                    if (t <= 0 || t >= nearest) continue;
-                    nearest = t;
+                    if (farthest ? t <= distance : t <= 0 || t >= distance) continue;
+                    distance = t;
                     found = true;
                 }
                 return found;
             }
 
-            public void Mark(Vector3 point)
+            // The hole where the round went in and, if it went through this
+            // piece, the wider one where it came out.
+            // Returns where the blood leaves the far side.
+            public Vector3 Mark(Vector3 point, Vector3 direction)
             {
-                Vector3 p = renderer.transform.InverseTransformPoint(point);
-                float size = region == Region.Chest ? .125f : .082f;
-                Vector4 mark = new Vector4(p.x, p.y, p.z, size);
+                float size = region == Region.Chest ? .1f : .07f;
+                Open(point, size);
+                float far = .09f;                    // clear of the entry itself
+                var on = new Ray(point - direction * .05f, direction);
+                bool through = Cross(on, true, ref far);
+                Vector3 exit = through ? on.GetPoint(far) : point + direction * .3f;
+                if (through) Open(exit, size * 1.4f);
+
                 var block = new MaterialPropertyBlock();
                 renderer.GetPropertyBlock(block);
-                if (first.w == 0) first = mark;
-                else block.SetVector("_WoundB", mark);
-                block.SetVector("_WoundA", first);
+                block.SetVectorArray("_Wounds", wounds);
+                block.SetVectorArray("_Opened", opened);
                 renderer.SetPropertyBlock(block);
+                return exit;
+            }
+
+            private void Open(Vector3 point, float size)
+            {
+                Vector3 p = renderer.transform.InverseTransformPoint(point);
+                wounds[next] = new Vector4(p.x, p.y, p.z, size);
+                opened[next] = new Vector4(Time.timeSinceLevelLoad, 0, 0, 0);
+                next = (next + 1) % wounds.Length;
             }
         }
 
@@ -108,9 +129,9 @@ namespace HelloWorldRoom
             return result;
         }
 
-        internal void TakeHit(Part part, Vector3 point, Vector3 shooter)
+        internal Vector3 TakeHit(Part part, Vector3 point, Vector3 shooter)
         {
-            part.Mark(point);
+            Vector3 exit = part.Mark(point, (point - shooter).normalized);
             hitSide = transform.InverseTransformPoint(point).x < 0 ? -1 : 1;
             hurt = 1;
             cooldown = Mathf.Max(.64f, cooldown);
@@ -147,11 +168,12 @@ namespace HelloWorldRoom
                 if (fall == 0) restFacing = FloorFacing(shooter - transform.position);
                 state = health > 0 ? State.Down : State.Dead;
                 if (health <= 0) body.enabled = false;
-                return;
+                return exit;
             }
 
             // A wounded guard has to move even when no hard cover is in reach.
             Retreat();
+            return exit;
         }
 
         // Prefer falling toward the attacker, but keep the head and boots
