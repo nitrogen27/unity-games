@@ -12,6 +12,16 @@ namespace HelloWorldRoom
         private int waypoint;
         private float wait, alert, cooldown, walk, aim, recoil;
         private bool secondShot;
+        private int hitsLeft = 3;
+
+        public void TakeHit()
+        {
+            // A stagger interrupts a burst. Inactive guards also leave the shadow maps.
+            alert = 7;
+            recoil = 1;
+            cooldown = Mathf.Max(.35f, cooldown);
+            if (--hitsLeft == 0) gameObject.SetActive(false);
+        }
 
         // A true result is one unobstructed hit. Recheck the sightline for each shot.
         public bool Tick(Vector3 feet, float dt)

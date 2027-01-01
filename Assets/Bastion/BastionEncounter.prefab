@@ -1246,8 +1246,8 @@ Transform:
   m_GameObject: {fileID: 3525742542223843838}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: -0.7071068, z: 0, w: 0.7071068}
-  m_LocalPosition: {x: -3.49, y: 0, z: -3.15}
-  m_LocalScale: {x: 1, y: 1, z: 1}
+  m_LocalPosition: {x: -3.3, y: 0, z: -3.57}
+  m_LocalScale: {x: 1.46, y: 1.36, z: 1.573}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 3547669207094636492}
@@ -1309,8 +1309,8 @@ MeshRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_AdditionalVertexStreams: {fileID: 0}
---- !u!65 &1611219281682191746
-BoxCollider:
+--- !u!64 &1611219281682191746
+MeshCollider:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
@@ -1327,9 +1327,10 @@ BoxCollider:
   m_IsTrigger: 0
   m_ProvidesContacts: 0
   m_Enabled: 1
-  serializedVersion: 3
-  m_Size: {x: 2.24, y: 0.84, z: 1}
-  m_Center: {x: 0, y: 0.42, z: 0}
+  serializedVersion: 5
+  m_Convex: 0
+  m_CookingOptions: 30
+  m_Mesh: {fileID: 5368427055330171262, guid: a1c78016c58374806b8684bc06218a43, type: 2}
 --- !u!1 &3771978732164642015
 GameObject:
   m_ObjectHideFlags: 0
@@ -3040,6 +3041,42 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 642e4a25181e54483bfec668c83e8b20, type: 3}
   m_Name:
   m_EditorClassIdentifier: Assembly-CSharp::HelloWorldRoom.BastionEncounter
+  pistol:
+    receiver: {fileID: 4300000, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+    slide: {fileID: -8669991822530666095, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+    flare: {fileID: 4270739702024591518, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+    finish: {fileID: 2100000, guid: 23e3c9719d4e24bdba623e06f52a0820, type: 2}
+    flash: {fileID: 1761761098907336491, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+    shot: {fileID: 8300000, guid: 82d951015c46242378752293ec751e1b, type: 3}
+    impact: {fileID: 8300000, guid: 0f78540dba6ec486092eb5fef57a887e, type: 3}
+    crash: {fileID: 8300000, guid: 6613cbb956fd94e1b8c35f3f735dd23a, type: 3}
+    props:
+    - body: {fileID: 4127282690313517722}
+      cot: 0
+      hits: 2
+      cargo: {fileID: 0}
+    - body: {fileID: 107987665901510519}
+      cot: 0
+      hits: 2
+      cargo: {fileID: 0}
+    - body: {fileID: 1611219281682191746}
+      cot: 1
+      hits: 4
+      cargo: {fileID: 0}
+    - body: {fileID: 2229093134542944127}
+      cot: 0
+      hits: 2
+      cargo: {fileID: 0}
+    - body: {fileID: 2796336609068808870}
+      cot: 0
+      hits: 2
+      cargo: {fileID: 1087187445925695073}
+    fragments:
+      splinter: {fileID: 3737778502654792939, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+      scrap: {fileID: -4239025975851505147, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+      fabric: {fileID: 517585131164102634, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+      enamel: {fileID: 2592598383242692667, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
+      brass: {fileID: -2578308147343464570, guid: b28b50e42a2ff460984d6f4b3748f464, type: 2}
   pickups:
   - model: {fileID: 2768501556452145489}
     kind: 0

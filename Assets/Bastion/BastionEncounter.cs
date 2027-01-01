@@ -15,6 +15,7 @@ namespace HelloWorldRoom
         }
 
         [SerializeField] private Pickup[] pickups;
+        [SerializeField] private BastionPistol pistol;
         private SimpleFirstPersonController player;
         private BastionGuard[] guards;
         private float hurtUntil, messageUntil;
@@ -27,7 +28,9 @@ namespace HelloWorldRoom
 
         private void Start()
         {
-            player = Camera.main.GetComponentInParent<SimpleFirstPersonController>();
+            var view = Camera.main;
+            player = view.GetComponentInParent<SimpleFirstPersonController>();
+            pistol.Equip(view);
             guards = GetComponentsInChildren<BastionGuard>();
             healthText = Health.ToString();
             ammoText = Ammo.ToString();
@@ -37,7 +40,10 @@ namespace HelloWorldRoom
         private void LateUpdate()
         {
             // The existing graphics panel disables the controller while open.
-            if (!player || !player.isActiveAndEnabled) return;
+            bool playing = player && player.isActiveAndEnabled;
+            if (pistol.WantsShot(playing)) Shoot();
+            pistol.Draw();
+            if (!playing) return;
             Vector3 feet = player.transform.position;
             foreach (var guard in guards)
             {
@@ -77,6 +83,19 @@ namespace HelloWorldRoom
             }
         }
 
+        private void Shoot()
+        {
+            if (Ammo <= 0)
+            {
+                message = "Нет патронов";
+                messageUntil = Time.time + 1;
+                return;
+            }
+            --Ammo;
+            ammoText = Ammo.ToString();
+            pistol.Fire(pickups);
+        }
+
         private static void Fill(float x, float y, float w, float h, Color color)
         {
             GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture,
@@ -96,6 +115,7 @@ namespace HelloWorldRoom
             Matrix4x4 saved = GUI.matrix;
             float scale = Mathf.Clamp(Screen.height / 840f, .8f, 2.5f);
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
+            pistol.Reticle(Screen.width / (2 * scale), Screen.height / (2 * scale));
             float y = Screen.height / scale - 61;
             var red = new Color(1f, .32f, .24f);
             var gold = new Color(.96f, .74f, .4f);
