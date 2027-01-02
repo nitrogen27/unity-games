@@ -52,6 +52,8 @@ namespace HelloWorldRoom
 
             if (Input.GetMouseButtonDown(0))
             {
+                if (playerCamera && playerCamera.TryGetComponent(out TwoRoomsRayTracing rays) &&
+                    rays.TryOpenPanel(Input.mousePosition)) return;
                 LockCursor();
             }
         }

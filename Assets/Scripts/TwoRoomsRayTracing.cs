@@ -49,6 +49,13 @@ namespace HelloWorldRoom
         private TwoRoomsRayPanel panel;
         private TwoRoomsTemporalAA temporal;
         private Vector2 lastShape;
+        private Vector4 lastQuality;
+        private int lastSamples;
+        private bool shortcutHeld;
+        public bool PanelOpen => panel != null && panel.IsOpen;
+        public int ReflectionRays => panel?.ReflectionRays ?? 0;
+        public int ReflectionBounces => panel?.Bounces ?? 0;
+        public int ShadowRays => panel?.ShadowRays ?? 0;
         private int lastView;
 
         // Runtime preset selection also available to the Unity editor bridge.
@@ -91,8 +98,34 @@ namespace HelloWorldRoom
         private void Update()
         {
             if (Input.GetKeyDown(key)) rayTracing = !rayTracing;
-            if (Input.GetKeyDown(KeyCode.F2)) panel.Toggle();
+            // Also poll held keys when the Game view gains focus mid-press.
+            bool held = Input.GetKey(KeyCode.F2) || Input.GetKey(KeyCode.Tab);
+            if (!shortcutHeld && (held || Input.GetKeyDown(KeyCode.F2) || Input.GetKeyDown(KeyCode.Tab)))
+                panel.Toggle();
+            else if (Input.GetKeyDown(KeyCode.Escape)) panel.Close();
+            shortcutHeld = held;
         }
+
+        public bool TryOpenPanel(Vector3 mouse)
+        {
+            if (!isActiveAndEnabled || panel == null || PanelOpen || Cursor.lockState == CursorLockMode.Locked ||
+                !TwoRoomsRayPanel.Launcher.Contains(new Vector2(mouse.x, Screen.height - mouse.y))) return false;
+            panel.Toggle();
+            return true;
+        }
+
+#if UNITY_EDITOR
+        [UnityEditor.MenuItem("Tools/TwoRooms/RTX Settings")]
+        private static void ToggleSettings()
+        {
+            if (Camera.main && Camera.main.TryGetComponent(out TwoRoomsRayTracing rays) && rays.isActiveAndEnabled)
+                rays.panel?.Toggle();
+        }
+
+        [UnityEditor.MenuItem("Tools/TwoRooms/RTX Settings", true)]
+        private static bool CanToggleSettings() => Application.isPlaying && Camera.main &&
+            Camera.main.TryGetComponent(out TwoRoomsRayTracing rays) && rays.isActiveAndEnabled;
+#endif
 
         private void OnGUI() => panel.Draw(ref rayTracing, ref samples, running && hardware);
 
@@ -176,7 +209,7 @@ namespace HelloWorldRoom
                 lighting.Leaf, lighting.WindowLeaf, lighting.Fixture, hardware);
             photons = new GraphicsBuffer(GraphicsBuffer.Target.Structured, 2 * Photons + 1, 32);
 
-            colours = new RenderTexture(ColourSize, ColourSize, 0, GraphicsFormat.B10G11R11_UFloatPack32)
+            colours = new RenderTexture(ColourSize, ColourSize, 0, GraphicsFormat.R16G16B16A16_SFloat)
             {
                 name = "TwoRooms ray colours", dimension = TextureDimension.Tex2DArray, volumeDepth = Mathf.Max(1, scene.Materials.Count),
                 enableRandomWrite = true, useMipMap = true, autoGenerateMips = false, hideFlags = HideFlags.HideAndDontSave
@@ -192,7 +225,7 @@ namespace HelloWorldRoom
                 tracer.SetTexture(kernel, "_New0", material.mainTexture);
                 tracer.SetTexture(kernel, "_New1", metal ? metal : Texture2D.blackTexture);
                 tracer.SetTexture(kernel, "_OutColours", colours);
-                tracer.SetVector("_Tone", new Vector4(Number("_Reflectance"), Number("_Saturation"), i));
+                tracer.SetVector("_Tone", new Vector4(Number("_Reflectance"), Number("_Saturation"), i, metal ? 1 : 0));
                 tracer.Dispatch(kernel, ColourSize / 8, ColourSize / 8, 1);
             }
             colours.GenerateMips();
@@ -224,7 +257,9 @@ namespace HelloWorldRoom
             lights = new[] { Halves("history"), Halves("history") };
             bounce = new[] { Halves("new"), Halves("new") };
             mirrors = Pair("mirror history", Half4);
-            mirror = new[] { Target("mirror", Half4, w, h), Target("mirror hits", GraphicsFormat.R32G32B32A32_SFloat, w, h) };
+            // Each reflection sample keeps its own hit position and sampling density.
+            int rows = h * ReflectionRays;
+            mirror = new[] { Target("mirror", Half4, w, rows), Target("mirror hits", GraphicsFormat.R32G32B32A32_SFloat, w, rows) };
             // An empty history counts as no frames.
             var active = RenderTexture.active;
             foreach (var texture in shadows.Concat(lights[0]).Concat(lights[1]).Concat(mirrors).Concat(planes))
@@ -246,8 +281,9 @@ namespace HelloWorldRoom
 
         private void Record()
         {
-            if (planes == null || width != view.pixelWidth || height != view.pixelHeight) Allocate();
             commands.Clear();
+            if (planes == null || width != view.pixelWidth || height != view.pixelHeight ||
+                mirror[0].height != ((height + 1) / 2) * ReflectionRays) Allocate();
 
             // The light comes from the ordinary mode, the values are the same.
             var block = lighting.Values;
@@ -256,7 +292,15 @@ namespace HelloWorldRoom
             // Gains and diagnostic views are applied when compositing.
             var settings = panel.Settings;
             var shape = new Vector2(settings.z, settings.w);
-            bool same = shape == lastShape;
+            var quality = new Vector4(ReflectionRays, ReflectionBounces, ShadowRays, panel.Distance);
+            bool same = shape == lastShape && quality == lastQuality && samples == lastSamples;
+            if (!same && temporal) temporal.ResetHistory();
+            lastQuality = quality;
+            lastSamples = samples;
+            commands.SetComputeIntParam(tracer, "_ReflectionRays", ReflectionRays);
+            commands.SetComputeIntParam(tracer, "_ReflectionBounces", ReflectionBounces);
+            commands.SetComputeIntParam(tracer, "_ShadowRays", ShadowRays);
+            commands.SetComputeFloatParam(tracer, "_ReflectionDistance", panel.Distance);
             lastShape = shape;
             commands.SetComputeVectorParam(tracer, "_TwoRoomsRaySettings", settings);
             commands.SetGlobalVector("_TwoRoomsRaySettings", settings);
@@ -351,7 +395,7 @@ namespace HelloWorldRoom
                 Pass("LightFilter", last, bounce[i & 1], w, h);
                 last = bounce[i & 1];
             }
-            Pass("Mirror", null, mirror, w, h);
+            Pass("Mirror", null, mirror, w, h * ReflectionRays);
             Pass("MirrorHistory", mirror, mirrors[turn..(turn + 1)], width, height, mirrors[(1 - turn)..(2 - turn)]);
             commands.SetGlobalTexture(Planes, plane);
             commands.SetGlobalTexture("_RayLight", last[0]);

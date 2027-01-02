@@ -11,6 +11,12 @@ namespace HelloWorldRoom
         private readonly SimpleFirstPersonController player;
         private readonly WolfPlayerInteractor interactor;
         private bool open, wasMoving, wasInteracting, wasVisible;
+        internal bool IsOpen => open;
+        internal int ReflectionRays { get; private set; } = 1;
+        internal int Bounces { get; private set; } = 1;
+        internal int ShadowRays { get; private set; } = 1;
+        internal int Distance { get; private set; } = 40;
+        internal static Rect Launcher => new Rect(14, 14, 208, 36);
         private CursorLockMode previousLock;
         private float reflections = 1, indirect = 1, softness = 1, roughness = 1;
         internal int Preset { get; private set; }
@@ -64,6 +70,13 @@ namespace HelloWorldRoom
         {
             Preset = index;
             View = 0;
+            (ReflectionRays, Bounces, ShadowRays) = index switch
+            {
+                1 => (2, 2, 1),
+                2 => (4, 3, 2),
+                _ => (1, 1, 1)
+            };
+            Distance = 40;
             (reflections, indirect, softness, roughness, samples) = index switch
             {
                 1 => (1.8f, 1.4f, 1.45f, .8f, 2),
@@ -76,10 +89,10 @@ namespace HelloWorldRoom
                 2 => (2.3f, .085f, 1.1f, 1.25f, 5600f, 1.2f),
                 _ => (2.2f, .06f, 1.05f, 1.2f, 5600f, .8f)
             };
-            Debug.Log($"TwoRooms RTX preset {Presets[index]}, {samples} GI samples.");
+            Debug.Log($"TwoRooms RTX {Presets[index]}: {ReflectionRays} reflection rays, {Bounces} bounces, {ShadowRays} shadow rays, {samples} GI samples.");
         }
 
-        private const float Width = 374, Height = 527;
+        private const float Width = 374, Height = 643;
         private static readonly Color Ink = new Color32(13, 19, 26, 250);
         private static readonly Color Accent = new Color32(111, 235, 197, 255);
         private static readonly Color White = new Color32(232, 239, 247, 255);
@@ -90,8 +103,18 @@ namespace HelloWorldRoom
 
         internal void Draw(ref bool enabled, ref int samples, bool active)
         {
-            if (!open || !lights) return;
+            if (!lights) return;
             label ??= new GUIStyle { clipping = TextClipping.Clip };
+            if (!open)
+            {
+                bool free = Cursor.lockState != CursorLockMode.Locked;
+                if (free || Time.timeSinceLevelLoad < 6)
+                {
+                    Fill(Launcher, free ? Accent : Ink);
+                    Text(Launcher, "RTX   /   F2   или   Tab", free ? Ink : Accent, 16, true, TextAnchor.MiddleCenter);
+                }
+                return;
+            }
             var matrix = GUI.matrix;
             float scale = Mathf.Min(Screen.width / (Width + 20), Screen.height / (Height + 20), 1.5f);
             GUI.matrix = Matrix4x4.Scale(new Vector3(scale, scale, 1));
@@ -118,6 +141,12 @@ namespace HelloWorldRoom
             roughness = Slider(178, "Шероховатость", roughness, .2f, 1.5f);
             samples = (int)Slider(202, "Лучи GI / 2×2", samples, 1, 8, 1, "0");
 
+            ReflectionRays = Count(226, "Отраж. / 2×2", ReflectionRays, 4);
+            Bounces = Count(250, "Отскоки", Bounces, 4);
+            ShadowRays = Count(274, "Тени / пиксель", ShadowRays, 4);
+            Distance = (int)Slider(298, "Путь отражения", Distance, 2, 40, 1, "0 м");
+            Text(new Rect(16, 323, 342, 19), "Больше лучей — меньше шума. Отскоки дают отражения в отражениях.", Muted, 10);
+            GUI.BeginGroup(new Rect(0, 116, Width, Height - 116));
             Section(231, "КАМЕРА И НЕБО", "Оба режима");
             film.exposure = Slider(252, "Экспозиция", film.exposure, -4, 6, .05f, "0.00 EV");
             film.glare = Slider(276, "Свечение", film.glare, 0, .2f, .005f, "0.000");
@@ -133,13 +162,14 @@ namespace HelloWorldRoom
                     if (Button(16 + i * 87, 427, 81, Filters[i], Modes[i] == display.Mode))
                         display.Mode = Modes[i];
             }
-            Section(458, "ПРОСМОТР", "F2   Скрыть панель");
+            Section(458, "ПРОСМОТР", "F2  /  Tab   Скрыть панель");
             for (int i = 0; i < Views.Length; i++)
                 if (Button(16 + i * 87, 484, 81, Views[i], i == (enabled ? View : 0)))
                 {
                     View = i;
                     if (i != 0) enabled = true;
                 }
+            GUI.EndGroup();
             GUI.EndGroup();
             GUI.matrix = matrix;
             if (close) Close();
@@ -172,6 +202,9 @@ namespace HelloWorldRoom
             Text(area, text, selected ? Ink : White, 12, selected, TextAnchor.MiddleCenter);
             return GUI.Button(area, GUIContent.none, GUIStyle.none);
         }
+
+        private int Count(float y, string title, int value, int max) =>
+            (int)Slider(y, title, value, 1, max, 1, "0");
 
         private float Slider(float y, string title, float value, float min, float max,
             float step = .05f, string format = "0.00×")

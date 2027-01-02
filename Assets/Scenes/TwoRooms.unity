@@ -3260,7 +3260,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 4ccddc9109d51423d924c27104f5722a, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::HelloWorldRoom.TwoRoomsRayTracing
-  rayTracing: 0
+  rayTracing: 1
   key: 114
   samples: 1
   tracer: {fileID: 7200000, guid: 044fcea4f5c25455593cb581fd359c16, type: 3}
